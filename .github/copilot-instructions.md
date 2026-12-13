@@ -9,7 +9,7 @@
 
 ## Python standards
 
-- Use Python 3.12+
+- Use Python 3.10+ (the version pinned in pyproject.toml and .python-version)
 - Prefer type hints everywhere
 - Prefer small service classes and dependency injection
 - Use Pydantic v2 for API request/response models and configuration
@@ -42,7 +42,7 @@
 
 ## Error handling
 
-- Use the exception management pattern described in .github/prompts/exception-management/exception-management.md
+- Use the exception management pattern described in .github/prompts/exception_management/exception_management.md
 - Do not leak provider-specific exceptions past the adapter layer
 
 ## Testing
@@ -52,4 +52,4 @@
 ## FMP Adapter manual testing and validation
 
 - For manual testing for newly created or updated adapter, look for a directive in the prompt of the specific FMP Adapter service itself. The fmp\_<adapter_name>\_run.py should be updated to be able to test the service manually, where the user can run the file from the command line and be prompted for the service to run and the parameters to pass to it. The output should be printed to standard output.
-created 
+- Every `fmp_<domain>.py` adapter has a matching `fmp_<domain>_run.py` in `src/mi_sdk/providers/fmp/`. When an adapter method is added or changed, update the runner's `METHODS` dict, prompts, and argument parsing in the same change. The runner must also accept `<method> <args...>` on the command line for non-interactive runs.

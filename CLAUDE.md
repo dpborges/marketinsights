@@ -1,0 +1,46 @@
+# Market Insights — Claude guide
+
+@.github/copilot-instructions.md
+
+## Environment (Windows)
+- Python 3.10 venv at `.venv` (pyproject `requires-python >=3.10`; ruff/mypy target py310). Managed with `uv`.
+- Imports are rooted at `src/` (`mi_sdk`, `mi_api`, `db`). Run modules with `PYTHONPATH=src` (Git Bash) or `$env:PYTHONPATH='src'` (PowerShell).
+- Config comes from `.env` (see `.env.example`). Provider key: `MARKET_FMP_API_KEY`. Never print, log, or echo the key or full request URLs (they contain `apikey=`).
+- Postgres + Redis: `docker compose up -d`; migrations: `alembic upgrade head`.
+
+## Commands
+- Tests (mocked, no network): `uv run pytest` — coverage is on by default; add `--no-cov -q` for quick runs. Async tests use `asyncio_mode=auto`.
+- By layer: `uv run pytest tests/api --no-cov -q` (FastAPI), `tests/sdk`, `tests/cli`, `tests/test_fmp_*.py` (adapters)
+- Single file: `uv run pytest tests/sdk/test_company_service.py --no-cov -q`
+- Lint/format/types: `uv run ruff check src tests`, `uv run ruff format src tests`, `uv run mypy`
+- API (dev): `MSYS_NO_PATHCONV=1 uv run fastapi dev src/mi_api/main.py --host 127.0.0.1 --port 8000` — Claude: run in background; check http://127.0.0.1:8000/docs to confirm it's up
+- Sector CLI: `PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.cli.sector_service_cli --help`
+
+## Layout (three layers: API → SDK → Provider)
+- `src/mi_api/` FastAPI: `main.py` (`create_app` factory), `routers/` (thin), `schemas/` (Pydantic), `dependencies/` (service DI), `exception_handlers.py`, `config/settings.py`.
+- `src/mi_sdk/` SDK: `services/` (domain logic), `factory.py` (`ServiceFactory` builds services + adapters), `interfaces/adapters.py` (Protocols each adapter satisfies), `domain/`, `config/`.
+- `src/mi_sdk/providers/fmp/` adapters `fmp_<domain>.py` + manual runners `fmp_<domain>_run.py`.
+- `tests/` → `test_fmp_*.py` (adapter, httpx mocked), `sdk/`, `api/`, `cli/`.
+- `.github/prompt_templates/` + `.github/prompts/` are the user's prompt library; when asked to "run" a prompt file, follow it as a spec.
+
+## Adding a method across the stack (order)
+1. Provider: method on `FMP<Domain>Adapter`; add it to the Protocol in `interfaces/adapters.py`.
+2. Update `fmp_<domain>_run.py` (see below) and `tests/test_fmp_<domain>.py`.
+3. SDK: service method in `services/<domain>_service.py`; wire through `factory.py` if new.
+4. API: schema in `schemas/`, route in `routers/`, DI in `dependencies/`; tests in `tests/api/`.
+5. Run `uv run pytest --no-cov -q`, ruff, and mypy.
+
+## Exceptions (canonical pattern)
+Follow `.github/prompts/exception_management/exception_management.md`:
+- Adapters raise only `ProviderError` (`providers/common/exceptions.py`) with `provider`, `error_code`, `status_code`, `retryable`; wrap httpx errors, use `from None`.
+- SDK services translate to `MarketDataError` (`services/exceptions.py`) via `translate_provider_error` in `services/batch_result_handler.py`.
+- API maps `MarketDataError` to HTTP in `mi_api/exception_handlers.py`.
+- Legacy: `fmp_adapter.py` and `fmp_analyst.py` still raise `domain/exceptions.py` `SdkError` subclasses. Don't copy that into new code; don't migrate unless asked.
+
+## FMP adapter manual runners
+Every `fmp_<domain>.py` has a `fmp_<domain>_run.py`. When you add or change a public adapter method, update its runner in the same change: the `METHODS` dict (name → description with an example), the interactive prompts with example values, the argument-form parsing, and the run-syntax header comment (PowerShell and Git Bash). Output goes to stdout as JSON. To run one and capture output, use the `/fmp-adapter-run` skill. Runners hit the live FMP API — never run them from tests.
+
+## Conventions
+- Async end to end for I/O (`httpx.AsyncClient`); pure calculations stay sync.
+- Mock `httpx.AsyncClient.get` with `AsyncMock` in adapter tests; mock adapters/services in SDK/API tests. No live calls in pytest.
+- Files named `*-DEL.md` / `*-DELETE.py` are pending deletion — ignore them.

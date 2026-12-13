@@ -10,3 +10,6 @@ wheels/
 # Virtual environments
 .venv
 .uv-cache/
+
+# Manual adapter run logs
+logs/
