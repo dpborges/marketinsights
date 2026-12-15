@@ -1,0 +1,10 @@
+# Dev override: source bind-mounted, server reloads on code changes.
+# docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+# Only src/ and alembic/ are mounted so the image's /app/.venv stays visible.
+services:
+  api:
+    command: ["uvicorn", "mi_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/src"]
+    volumes:
+      - ./src:/app/src
+      - ./alembic:/app/alembic
+    restart: "no"
