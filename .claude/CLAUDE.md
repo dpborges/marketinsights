@@ -2,7 +2,21 @@
 
 @.github/copilot-instructions.md
 
-## Environment (Windows)
+## Environment (Linux / WSL Ubuntu + Docker) — primary
+- Repo lives in the Linux filesystem: `~/projects/marketinsights` in the `Ubuntu-24.04` WSL distro. Don't work in the Windows copy via `/mnt/c/...` (running `uv sync` there overwrites its Windows `.venv`).
+- Docker Engine runs natively in Ubuntu (`/usr/bin/docker`), not Docker Desktop.
+- Host tooling: `uv sync`, then the commands below. `PYTHONUTF8` / `MSYS_NO_PATHCONV` are not needed on Linux; use `./.venv/bin/python`.
+- Stack (API + Postgres + Redis) via compose; `.env` must define `POSTGRES_PASSWORD` (see `.env.example`):
+  - Dev, hot reload: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -d`
+  - Prod-style: `docker compose up --build -d`
+  - Migrations: `docker compose run --rm api alembic upgrade head`
+  - Logs / stop: `docker compose logs -f api`, `docker compose down`
+  - Check: `curl localhost:8000/health/live`, `curl localhost:8000/health/ready`; docs at http://localhost:8000/docs (also reachable from the Windows browser).
+- In containers, compose overrides `DATABASE_URL`/`REDIS_URL` to the service hosts `postgres`/`redis`; the `.env` values use `localhost` for host-side runs.
+- `alembic/env.py` prints the full `DATABASE_URL` (with password) — filter that line from any output you show.
+- `docker compose run` reads stdin: in scripted runs, add `</dev/null` or it swallows the rest of the script.
+
+## Environment (Windows host) — legacy
 - Python 3.10 venv at `.venv` (pyproject `requires-python >=3.10`; ruff/mypy target py310). Managed with `uv`.
 - Imports are rooted at `src/` (`mi_sdk`, `mi_api`, `db`). Run modules with `PYTHONPATH=src` (Git Bash) or `$env:PYTHONPATH='src'` (PowerShell).
 - Config comes from `.env` (see `.env.example`). Provider key: `MARKET_FMP_API_KEY`. Never print, log, or echo the key or full request URLs (they contain `apikey=`).
@@ -13,7 +27,7 @@
 - By layer: `uv run pytest tests/api --no-cov -q` (FastAPI), `tests/sdk`, `tests/cli`, `tests/test_fmp_*.py` (adapters)
 - Single file: `uv run pytest tests/sdk/test_company_service.py --no-cov -q`
 - Lint/format/types: `uv run ruff check src tests`, `uv run ruff format src tests`, `uv run mypy`
-- API (dev): `PYTHONUTF8=1 MSYS_NO_PATHCONV=1 uv run fastapi dev src/mi_api/main.py --host 127.0.0.1 --port 8000` — Claude: run in background; check http://127.0.0.1:8000/docs to confirm it's up. `PYTHONUTF8=1` is required in non-console shells: the fastapi CLI prints an emoji that crashes on Windows cp1252 with `UnicodeEncodeError`.
+- API (dev, Windows host; on Linux use the compose dev stack above): `PYTHONUTF8=1 MSYS_NO_PATHCONV=1 uv run fastapi dev src/mi_api/main.py --host 127.0.0.1 --port 8000` — Claude: run in background; check http://127.0.0.1:8000/docs to confirm it's up. `PYTHONUTF8=1` is required in non-console shells: the fastapi CLI prints an emoji that crashes on Windows cp1252 with `UnicodeEncodeError`.
 - Sector CLI: `PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.cli.sector_service_cli --help`
 
 ## Layout (three layers: API → SDK → Provider)
