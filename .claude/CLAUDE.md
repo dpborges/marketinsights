@@ -1,6 +1,7 @@
 # Market Insights — Claude guide
 
-@.github/copilot-instructions.md
+# Market Data API
+FastAPI service that normalizes market data from multiple vendors (FMP, AlphaVantage,Finnhub) behind one REST + WebSocket interface. Implementation started with FMP. Others to be added in future, as needed.  Python 3.12, async throughout
 
 ## Environment (Linux / WSL Ubuntu + Docker) — primary
 - Repo lives in the Linux filesystem: `~/projects/marketinsights` in the `Ubuntu-24.04` WSL distro. Don't work in the Windows copy via `/mnt/c/...` (running `uv sync` there overwrites its Windows `.venv`).
@@ -23,11 +24,14 @@
 - Postgres + Redis: `docker compose up -d`; migrations: `alembic upgrade head`.
 
 ## Commands
+- Run (Linux, dev stack with hot reload): `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -d`; confirm with `curl localhost:8000/health/ready`. Stop: `docker compose down`.
+- Migrate: `docker compose run --rm api alembic upgrade head </dev/null` (filter the `DATABASE_URL` line from output). Windows host: `alembic upgrade head`.
 - Tests (mocked, no network): `uv run pytest` — coverage is on by default; add `--no-cov -q` for quick runs. Async tests use `asyncio_mode=auto`.
 - By layer: `uv run pytest tests/api --no-cov -q` (FastAPI), `tests/sdk`, `tests/cli`, `tests/test_fmp_*.py` (adapters)
 - Single file: `uv run pytest tests/sdk/test_company_service.py --no-cov -q`
-- Lint/format/types: `uv run ruff check src tests`, `uv run ruff format src tests`, `uv run mypy`
-- API (dev, Windows host; on Linux use the compose dev stack above): `PYTHONUTF8=1 MSYS_NO_PATHCONV=1 uv run fastapi dev src/mi_api/main.py --host 127.0.0.1 --port 8000` — Claude: run in background; check http://127.0.0.1:8000/docs to confirm it's up. `PYTHONUTF8=1` is required in non-console shells: the fastapi CLI prints an emoji that crashes on Windows cp1252 with `UnicodeEncodeError`.
+- Lint/format: `uv run ruff check src tests`, `uv run ruff format src tests`
+- Type-check: `uv run mypy`
+- Run (Windows host, legacy): `PYTHONUTF8=1 MSYS_NO_PATHCONV=1 uv run fastapi dev src/mi_api/main.py --host 127.0.0.1 --port 8000` — Claude: run in background; check http://127.0.0.1:8000/docs to confirm it's up. `PYTHONUTF8=1` is required in non-console shells: the fastapi CLI prints an emoji that crashes on Windows cp1252 with `UnicodeEncodeError`.
 - Sector CLI: `PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.cli.sector_service_cli --help`
 
 ## Layout (three layers: API → SDK → Provider)
