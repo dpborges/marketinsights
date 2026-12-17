@@ -4,7 +4,9 @@ from typing import Annotated
 
 from fastapi import Depends, Query
 
+from mi_api.dependencies.cache import get_response_cache
 from mi_api.errors import APIError
+from mi_sdk.cache import ResponseCache
 from mi_sdk.config.settings import SDKSettings
 from mi_sdk.factory import ServiceFactory
 from mi_sdk.services.company_service import CompanyService
@@ -39,6 +41,7 @@ def get_company_symbols(
 
 def get_company_service(
     symbols: Annotated[list[str], Depends(get_company_symbols)],
+    cache: Annotated[ResponseCache | None, Depends(get_response_cache)],
 ) -> CompanyService:
     """Construct the service only after symbol validation succeeds."""
-    return ServiceFactory(SDKSettings()).create_company_service()
+    return ServiceFactory(SDKSettings(), response_cache=cache).create_company_service()

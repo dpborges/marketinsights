@@ -5,6 +5,8 @@ from collections.abc import Awaitable, Callable
 from math import isfinite
 from typing import Any
 
+from ..cache.helper import ResponseCache, make_key, run_cached
+from ..cache.policies import POLICIES
 from ..domain.exceptions import DataValidationError, SdkError
 from ..interfaces.adapters import AnalystAdapter
 
@@ -12,8 +14,9 @@ from ..interfaces.adapters import AnalystAdapter
 class AnalystService:
     """Aggregate up to ten symbols, retaining successful results in input order."""
 
-    def __init__(self, adapter: AnalystAdapter) -> None:
+    def __init__(self, adapter: AnalystAdapter, cache: ResponseCache | None = None) -> None:
         self.adapter = adapter
+        self._cache = cache
 
     async def get_consensus(self, symbols: str | list[str]) -> dict[str, Any]:
         """Return flat consensus records with recommendations and per-symbol errors."""
@@ -83,24 +86,42 @@ class AnalystService:
             raise DataValidationError("Each symbol must be a non-empty single stock symbol.")
         normalized = [symbol.strip().upper() for symbol in requested]
 
-        async def retrieve(symbol: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-            try:
-                record = await fetch(symbol)
-                key = "analystConsensus" if result_key == "consensus" else "priceTarget"
-                row = {"symbol": symbol, **record[key]}
-                if result_key == "consensus":
-                    row["recommendation"] = self.get_overall_recommendation(record)
-                return row, None
-            except Exception as exc:
-                return None, {
-                    "symbol": symbol,
-                    "code": type(exc).__name__ if isinstance(exc, SdkError) else "INTERNAL_ERROR",
-                    "message": str(exc)
-                    if isinstance(exc, SdkError)
-                    else "Unable to retrieve analyst data.",
-                }
+        async def build_row(symbol: str) -> dict[str, Any]:
+            record = await fetch(symbol)
+            key = "analystConsensus" if result_key == "consensus" else "priceTarget"
+            row = {"symbol": symbol, **record[key]}
+            if result_key == "consensus":
+                row["recommendation"] = self.get_overall_recommendation(record)
+            return row
 
-        results = await asyncio.gather(*(retrieve(symbol) for symbol in normalized))
+        async def gather_rows(
+            one: Callable[[str], Awaitable[Any]],
+        ) -> list[tuple[dict[str, Any] | None, dict[str, Any] | None]]:
+            async def retrieve(symbol: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+                try:
+                    return await one(symbol), None
+                except Exception as exc:
+                    return None, {
+                        "symbol": symbol,
+                        "code": type(exc).__name__
+                        if isinstance(exc, SdkError)
+                        else "INTERNAL_ERROR",
+                        "message": str(exc)
+                        if isinstance(exc, SdkError)
+                        else "Unable to retrieve analyst data.",
+                    }
+
+            return list(await asyncio.gather(*(retrieve(symbol) for symbol in normalized)))
+
+        namespace = "analyst_consensus" if result_key == "consensus" else "analyst_targets"
+        results = await run_cached(
+            self._cache,
+            POLICIES["AnalystService"],
+            normalized,
+            lambda symbol: make_key(namespace, "v1", symbol),
+            build_row,
+            gather_rows,
+        )
         return {
             result_key: [row for row, _ in results if row is not None],
             "errors": [error for _, error in results if error is not None],

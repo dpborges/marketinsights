@@ -4,7 +4,9 @@ from typing import Annotated
 
 from fastapi import Depends, Query
 
+from mi_api.dependencies.cache import get_response_cache
 from mi_api.errors import APIError
+from mi_sdk.cache import ResponseCache
 from mi_sdk.config.settings import SDKSettings
 from mi_sdk.domain.models.stop_loss import InvestmentHorizon
 from mi_sdk.factory import ServiceFactory
@@ -70,6 +72,7 @@ def get_calculation_horizons(
 def get_calculation_service(
     symbols: Annotated[list[str], Depends(get_calculation_symbols)],
     horizons: Annotated[list[str], Depends(get_calculation_horizons)],
+    cache: Annotated[ResponseCache | None, Depends(get_response_cache)],
 ) -> CalculationService:
     """Construct the service only after both query parameters validate."""
-    return ServiceFactory(SDKSettings()).create_calculation_service()
+    return ServiceFactory(SDKSettings(), response_cache=cache).create_calculation_service()

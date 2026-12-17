@@ -1,6 +1,6 @@
 # Market Insights — Claude guide
 
-# Market Data API
+## Market Data API
 FastAPI service that normalizes market data from multiple vendors (FMP, AlphaVantage,Finnhub) behind one REST + WebSocket interface. Implementation started with FMP. Others to be added in future, as needed.  Python 3.12, async throughout
 
 ## Environment (Linux / WSL Ubuntu + Docker) — primary
@@ -31,6 +31,7 @@ FastAPI service that normalizes market data from multiple vendors (FMP, AlphaVan
 - Single file: `uv run pytest tests/sdk/test_company_service.py --no-cov -q`
 - Lint/format: `uv run ruff check src tests`, `uv run ruff format src tests`
 - Type-check: `uv run mypy`
+- Live tests (excluded by default; need the dev stack, `MARKET_FMP_API_KEY`, `ADMIN_API_KEY`): `uv run pytest -m live --no-cov -q`
 - Run (Windows host, legacy): `PYTHONUTF8=1 MSYS_NO_PATHCONV=1 uv run fastapi dev src/mi_api/main.py --host 127.0.0.1 --port 8000` — Claude: run in background; check http://127.0.0.1:8000/docs to confirm it's up. `PYTHONUTF8=1` is required in non-console shells: the fastapi CLI prints an emoji that crashes on Windows cp1252 with `UnicodeEncodeError`.
 - Sector CLI: `PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.cli.sector_service_cli --help`
 
@@ -41,12 +42,8 @@ FastAPI service that normalizes market data from multiple vendors (FMP, AlphaVan
 - `tests/` → `test_fmp_*.py` (adapter, httpx mocked), `sdk/`, `api/`, `cli/`.
 - `.github/prompt_templates/` + `.github/prompts/` are the user's prompt library; when asked to "run" a prompt file, follow it as a spec.
 
-## Adding a method across the stack (order)
-1. Provider: method on `FMP<Domain>Adapter`; add it to the Protocol in `interfaces/adapters.py`.
-2. Update `fmp_<domain>_run.py` (see below) and `tests/test_fmp_<domain>.py`.
-3. SDK: service method in `services/<domain>_service.py`; wire through `factory.py` if new.
-4. API: schema in `schemas/`, route in `routers/`, DI in `dependencies/`; tests in `tests/api/`.
-5. Run `uv run pytest --no-cov -q`, ruff, and mypy.
+## Adding a method across the stack
+Use the `/add-stack-method` skill (provider → runner + tests → SDK → API → checks).
 
 ## Exceptions (canonical pattern)
 Follow `.github/prompts/exception_management/exception_management.md`:

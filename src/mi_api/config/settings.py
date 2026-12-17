@@ -40,6 +40,8 @@ class APISettings(BaseSettings):
     database_url: str | None = None
     redis_url: str | None = None
     redis_required: bool = False
+    cache_enabled: bool = False
+    admin_api_key: SecretStr | None = None
     cors_allowed_origins: StringList = Field(default_factory=list)
     trusted_hosts: StringList = Field(
         default_factory=lambda: ["localhost", "127.0.0.1", "testserver"]
@@ -100,5 +102,7 @@ class APISettings(BaseSettings):
                 raise ValueError("TRUSTED_HOSTS must be explicit in production")
             if "*" in self.cors_allowed_origins:
                 raise ValueError("CORS_ALLOWED_ORIGINS cannot contain '*' in production")
+            if self.admin_api_key and len(self.admin_api_key.get_secret_value()) < 32:
+                raise ValueError("ADMIN_API_KEY must contain at least 32 characters in production")
 
         return self

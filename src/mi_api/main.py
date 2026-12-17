@@ -17,7 +17,18 @@ from mi_api.exception_handlers import market_data_error_handler
 from mi_api.middleware import RequestContextMiddleware
 from mi_api.observability import configure_logging, get_logger
 from mi_api.routers import build_api_router, health_router
+from mi_sdk.cache import CacheSwitch, RedisCache, ResponseCache, WeekdayCalendar, XNYSCalendar
+from mi_sdk.interfaces.cache import MarketCalendar
 from mi_sdk.services.exceptions import MarketDataError
+
+
+def _market_calendar(logger: Any) -> MarketCalendar:
+    # The cache must never stop the API from starting: fall back to weekdays only.
+    try:
+        return XNYSCalendar()
+    except Exception:
+        logger.warning("market_calendar_unavailable", fallback="weekdays", exc_info=True)
+        return WeekdayCalendar()
 
 
 def _lifespan(settings: APISettings) -> Any:
@@ -30,8 +41,21 @@ def _lifespan(settings: APISettings) -> Any:
             DatabaseManager(settings.database_url) if settings.database_url else None
         )
         app.state.redis = (
-            redis_async.Redis.from_url(settings.redis_url, decode_responses=True)
+            redis_async.Redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_timeout=0.5,
+                socket_connect_timeout=0.5,
+            )
             if settings.redis_url
+            else None
+        )
+        # One Redis connection shared by the cache; the switch lives on app.state.
+        app.state.response_cache = (
+            ResponseCache(
+                RedisCache(app.state.redis, app.state.cache_switch), _market_calendar(logger)
+            )
+            if app.state.redis is not None
             else None
         )
         logger.info("application_started", environment=settings.app_env.value)
@@ -71,6 +95,8 @@ def create_app(settings: APISettings | None = None) -> FastAPI:
     application.state.settings = resolved_settings
     application.state.database = None
     application.state.redis = None
+    application.state.response_cache = None
+    application.state.cache_switch = CacheSwitch(resolved_settings.cache_enabled)
 
     application.include_router(health_router)
     application.include_router(build_api_router(), prefix=resolved_settings.api_v1_prefix)

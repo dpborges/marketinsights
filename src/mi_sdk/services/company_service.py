@@ -2,9 +2,12 @@
 
 import calendar
 import re
+from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 from typing import Any
 
+from ..cache.helper import ResponseCache, make_key, run_cached
+from ..cache.policies import POLICIES
 from ..interfaces.adapters import CompanyAdapter
 from ..providers.common.exceptions import ProviderError
 from .batch_result_handler import collect_batch, normalize_symbols, translate_provider_error
@@ -14,8 +17,9 @@ from .exceptions import MarketDataError
 class CompanyService:
     """Retrieve company batches and single-symbol historical daily prices."""
 
-    def __init__(self, adapter: CompanyAdapter) -> None:
+    def __init__(self, adapter: CompanyAdapter, cache: ResponseCache | None = None) -> None:
         self.adapter = adapter
+        self._cache = cache
 
     async def get_historical_pricing(
         self,
@@ -110,11 +114,29 @@ class CompanyService:
 
     async def get_profile(self, symbols: str | list[str] | None = None) -> dict[str, Any]:
         """Return full profiles, per-symbol errors, and counts for the entire batch."""
-        return await collect_batch(symbols, self._profile, "companies")
+        return await self._cached_batch("company_profile", symbols, self._profile)
 
     async def get_summary(self, symbols: str | list[str] | None = None) -> dict[str, Any]:
         """Return symbol, name, price, sector, and industry with batch diagnostics."""
-        return await collect_batch(symbols, self._summary, "companies")
+        return await self._cached_batch("company_summary", symbols, self._summary)
+
+    async def _cached_batch(
+        self,
+        namespace: str,
+        symbols: str | list[str] | None,
+        fetch: Callable[[str], Awaitable[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        if self._cache is None:
+            return await collect_batch(symbols, fetch, "companies")
+        requested = normalize_symbols(symbols)
+        return await run_cached(
+            self._cache,
+            POLICIES["CompanyService"],
+            requested,
+            lambda symbol: make_key(namespace, "v1", symbol),
+            fetch,
+            lambda cached: collect_batch(requested, cached, "companies"),
+        )
 
     async def _profile(self, symbol: str) -> dict[str, Any]:
         payload = await self.adapter.get_profile(symbol)

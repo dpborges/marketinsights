@@ -417,3 +417,78 @@ def test_weekly_partial_start_is_excluded() -> None:
     bars = bars_with_lows([10] * 20)
     weeks = weekly_bars(bars, date(2026, 1, 20))
     assert [bar.date for bar in weeks] == [date(2026, 1, 11), date(2026, 1, 18)]
+
+
+# ---------- response cache ----------
+class _MemoryCache:
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    async def get_many(self, keys: list[str]) -> dict[str, str]:
+        return {key: self.store[key] for key in keys if key in self.store}
+
+    async def set_many(self, items: dict[str, str], expire_at: int) -> None:
+        self.store.update(items)
+
+
+def _cached(store: _MemoryCache) -> Any:
+    from datetime import datetime, timezone
+
+    from mi_sdk.cache import ResponseCache, WeekdayCalendar
+
+    now = datetime(2026, 10, 2, 15, 0, tzinfo=timezone.utc)
+    return ResponseCache(store, WeekdayCalendar(), clock=lambda: now, jitter=lambda a, b: 0)
+
+
+async def test_stop_loss_cache_hit_skips_provider(company: AsyncMock) -> None:
+    store = _MemoryCache()
+    calc = service(company, cache=_cached(store))
+    first = await calc.get_stop_loss(["AAPL", "NVDA", "IBM"], ["SHORT"])
+    assert company.get_historical_pricing.await_count == 3
+    assert len(store.store) == 3
+    assert all(key.startswith("mi:stop_loss:v1:") for key in store.store)
+
+    single = await calc.get_stop_loss(["aapl"], ["short"])
+    assert company.get_historical_pricing.await_count == 3  # no provider call
+    assert single["companies"] == [first["companies"][0]]
+    assert single["summary"] == {"requested": 1, "successful": 1, "failed": 0}
+
+
+async def test_stop_loss_cache_keys_sorted_horizons_and_restores_order(company: AsyncMock) -> None:
+    store = _MemoryCache()
+    calc = service(company, cache=_cached(store))
+    await calc.get_stop_loss(["AAPL"], ["MEDIUM", "SHORT"])
+    [key] = store.store
+    assert key.startswith("mi:stop_loss:v1:AAPL:MEDIUM,SHORT:")
+
+    result = await calc.get_stop_loss(["AAPL"], ["SHORT", "MEDIUM"])
+    assert company.get_historical_pricing.await_count == 1  # same key, cache hit
+    assert list(result["companies"][0]["horizons"]) == ["SHORT", "MEDIUM"]
+
+    await calc.get_stop_loss(["AAPL"], ["SHORT"])  # different horizons -> new key
+    assert company.get_historical_pricing.await_count == 2
+
+
+async def test_stop_loss_cache_key_includes_settings(company: AsyncMock) -> None:
+    store = _MemoryCache()
+    await service(company, cache=_cached(store)).get_stop_loss(["AAPL"], ["SHORT"])
+    other = CalculationService(
+        company,
+        StopLossSettings(short_atr_buffer=3.0),
+        today=lambda: AS_OF,
+        cache=_cached(store),
+    )
+    await other.get_stop_loss(["AAPL"], ["SHORT"])
+    assert company.get_historical_pricing.await_count == 2
+    assert len(store.store) == 2
+
+
+async def test_stop_loss_errors_not_cached(company: AsyncMock) -> None:
+    company.get_historical_pricing.side_effect = ProviderError(
+        "boom", provider="FMP", error_code="PROVIDER_ERROR", status_code=500, retryable=True
+    )
+    store = _MemoryCache()
+    calc = service(company, cache=_cached(store))
+    result = await calc.get_stop_loss(["AAPL"], ["SHORT"])
+    assert result["summary"]["failed"] == 1
+    assert store.store == {}

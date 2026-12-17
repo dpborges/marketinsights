@@ -1,10 +1,13 @@
 """Asynchronous market data retrieval with synchronous stop-loss calculations."""
 
+import hashlib
 from collections.abc import Callable
 from datetime import date
 from math import isfinite
 from typing import Any, Protocol
 
+from ..cache.helper import ResponseCache, make_key, run_cached
+from ..cache.policies import POLICIES
 from ..config.stop_loss_settings import StopLossSettings
 from ..domain.models.stop_loss import (
     CompanyStopLoss,
@@ -48,10 +51,15 @@ class CalculationService:
         settings: StopLossSettings | None = None,
         *,
         today: Callable[[], date] = date.today,
+        cache: ResponseCache | None = None,
     ) -> None:
         self.company_service = company_service
         self.settings = settings if settings is not None else StopLossSettings()
         self._today = today
+        self._cache = cache
+        # Settings change the result, so they are part of the cache key.
+        digest = hashlib.sha256(self.settings.model_dump_json().encode())
+        self._settings_tag = digest.hexdigest()[:8]
 
     async def _get_current_price(self, symbol: str) -> float:
         """Isolated temporary source, to be replaced by get_current_price later."""
@@ -169,4 +177,20 @@ class CalculationService:
                             section[key] = round(value, digits)
             return result
 
-        return await collect_batch(requested, calculate, "companies")
+        horizon_tag = ",".join(sorted(h.value for h in selected))
+
+        def key_for(symbol: str) -> str:
+            return make_key("stop_loss", "v1", symbol, horizon_tag, self._settings_tag)
+
+        result = await run_cached(
+            self._cache,
+            POLICIES["CalculationService.get_stop_loss"],
+            requested,
+            key_for,
+            calculate,
+            lambda fetch: collect_batch(requested, fetch, "companies"),
+        )
+        # Cached entries are keyed by sorted horizons; restore request order.
+        for company in result["companies"]:
+            company["horizons"] = {h.value: company["horizons"][h.value] for h in selected}
+        return result

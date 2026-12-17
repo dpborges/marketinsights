@@ -1,0 +1,330 @@
+"""Response cache: expiry policies, read-through helper, Redis store, service wiring.
+
+Run: uv run pytest tests/sdk/test_cache.py --no-cov -q
+"""
+
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
+
+from mi_sdk.cache import (
+    MARKET_TZ,
+    POLICIES,
+    PRE_OPEN,
+    CacheSwitch,
+    FixedPolicy,
+    RedisCache,
+    ResponseCache,
+    RollingPolicy,
+    ScheduledPolicy,
+    WeekdayCalendar,
+    XNYSCalendar,
+    dumps,
+    expiry_ts,
+    make_key,
+)
+from mi_sdk.interfaces.adapters import AnalystAdapter, CompanyAdapter
+from mi_sdk.services import AnalystService
+from mi_sdk.services.batch_result_handler import collect_batch
+from mi_sdk.services.company_service import CompanyService
+from mi_sdk.services.exceptions import MarketDataError
+
+ROLLING = RollingPolicy(ttl_seconds=90, jitter_seconds=0)
+ANALYST = ScheduledPolicy(times=(PRE_OPEN, time(12, 0)), jitter_seconds=0)
+
+
+def ny(
+    year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0
+) -> datetime:
+    return datetime(year, month, day, hour, minute, second, tzinfo=MARKET_TZ)
+
+
+@pytest.fixture(scope="module")
+def xnys() -> XNYSCalendar:
+    return XNYSCalendar(today=date(2026, 11, 1))
+
+
+# ---------- expiry policies (2026-12-16 is a Wednesday) ----------
+@pytest.mark.parametrize(
+    "written,expected",
+    [
+        (ny(2026, 12, 16, 9, 28, 50), ny(2026, 12, 16, 9, 29)),
+        (ny(2026, 12, 16, 9, 29, 30), ny(2026, 12, 16, 9, 31)),
+        (ny(2026, 12, 16, 11, 0), ny(2026, 12, 16, 11, 1, 30)),
+        (ny(2026, 12, 16, 15, 59, 30), ny(2026, 12, 16, 16, 1)),
+        (ny(2026, 12, 16, 16, 5), ny(2026, 12, 17, 9, 29)),
+        (ny(2026, 12, 18, 16, 5), ny(2026, 12, 21, 9, 29)),  # Friday -> Monday
+        (ny(2026, 12, 19, 12, 0), ny(2026, 12, 21, 9, 29)),  # Saturday
+    ],
+)
+def test_rolling_policy(xnys: XNYSCalendar, written: datetime, expected: datetime) -> None:
+    assert ROLLING.expires_at(written, xnys) == expected
+
+
+@pytest.mark.parametrize(
+    "written,expected",
+    [
+        (ny(2026, 12, 16, 9, 28), ny(2026, 12, 16, 9, 29)),
+        (ny(2026, 12, 16, 10, 0), ny(2026, 12, 16, 12, 0)),
+        (ny(2026, 12, 16, 12, 30), ny(2026, 12, 17, 9, 29)),
+        (ny(2026, 12, 18, 12, 30), ny(2026, 12, 21, 9, 29)),
+    ],
+)
+def test_scheduled_policy(xnys: XNYSCalendar, written: datetime, expected: datetime) -> None:
+    assert ANALYST.expires_at(written, xnys) == expected
+
+
+def test_holiday_is_skipped(xnys: XNYSCalendar) -> None:
+    # 2026-12-24 is a half day; 2026-12-25 is a holiday.
+    assert not xnys.is_trading_day(date(2026, 12, 25))
+    assert ROLLING.expires_at(ny(2026, 12, 24, 16, 0), xnys) == ny(2026, 12, 28, 9, 29)
+    assert ANALYST.expires_at(ny(2026, 12, 24, 12, 30), xnys) == ny(2026, 12, 28, 9, 29)
+
+
+def test_half_day_window_ends_at_early_close(xnys: XNYSCalendar) -> None:
+    # Day after Thanksgiving closes at 13:00.
+    assert xnys.close_time(date(2026, 11, 27)) == time(13, 0)
+    assert ROLLING.expires_at(ny(2026, 11, 27, 12, 59), xnys) == ny(2026, 11, 27, 13, 0, 30)
+    assert ROLLING.expires_at(ny(2026, 11, 27, 13, 5), xnys) == ny(2026, 11, 30, 9, 29)
+
+
+def test_dst_change(xnys: XNYSCalendar) -> None:
+    # DST ends 2026-11-01: 09:29 New York is 14:29 UTC afterwards (13:29 UTC before).
+    expires = ROLLING.expires_at(datetime(2026, 10, 30, 21, 0, tzinfo=timezone.utc), xnys)
+    assert expires == ny(2026, 11, 2, 9, 29)
+    assert expires.astimezone(timezone.utc).hour == 14
+
+
+def test_utc_input_and_naive_rejected(xnys: XNYSCalendar) -> None:
+    utc = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)  # 10:00 New York
+    assert ROLLING.expires_at(utc, xnys) == ny(2026, 12, 16, 10, 1, 30)
+    with pytest.raises(ValueError):
+        ROLLING.expires_at(datetime(2026, 12, 16, 10, 0), xnys)
+
+
+def test_fixed_policy_ignores_calendar() -> None:
+    policy = FixedPolicy(ttl_seconds=10800)
+    assert policy.expires_at(ny(2026, 12, 19, 22, 0), WeekdayCalendar()) == ny(2026, 12, 20, 1, 0)
+
+
+def test_outside_calendar_range_falls_back_to_weekdays(xnys: XNYSCalendar) -> None:
+    assert xnys.is_trading_day(date(2035, 1, 2))
+    assert not xnys.is_trading_day(date(2035, 1, 6))  # Saturday
+
+
+def test_expiry_ts_adds_jitter_within_bounds(xnys: XNYSCalendar) -> None:
+    written = ny(2026, 12, 16, 16, 5)
+    base = int(ny(2026, 12, 17, 9, 29).timestamp())
+    assert expiry_ts(ROLLING, written, xnys, lambda low, high: high) == base
+    jittered = ScheduledPolicy(times=(PRE_OPEN,))
+    assert expiry_ts(jittered, written, xnys, lambda low, high: high) == base + 30
+    assert jittered.jitter_seconds < 60  # 09:29 expiry still lands before the open
+
+
+def test_registry_has_every_service() -> None:
+    assert set(POLICIES) == {
+        "CalculationService.get_stop_loss",
+        "CompanyService",
+        "AnalystService",
+        "SectorSummaryService",
+    }
+
+
+# ---------- keys and serialization ----------
+def test_make_key() -> None:
+    assert (
+        make_key("stop_loss", "v1", "aapl", "MEDIUM,SHORT") == "mi:stop_loss:v1:AAPL:MEDIUM,SHORT"
+    )
+    assert make_key("company_summary", "v1", "IBM") == "mi:company_summary:v1:IBM"
+
+
+def test_dumps_decimal_and_utc() -> None:
+    value = {"price": Decimal("189.10"), "at": datetime(2026, 12, 16, 9, 30, tzinfo=MARKET_TZ)}
+    assert dumps(value) == '{"price":"189.10","at":"2026-12-16T14:30:00+00:00"}'
+    with pytest.raises(TypeError):
+        dumps({"at": datetime(2026, 12, 16)})
+
+
+# ---------- read-through helper ----------
+class FakeCache:
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.expiry: dict[str, int] = {}
+        self.reads = 0
+        self.writes = 0
+
+    async def get_many(self, keys: list[str]) -> dict[str, str]:
+        self.reads += 1
+        return {key: self.store[key] for key in keys if key in self.store}
+
+    async def set_many(self, items: dict[str, str], expire_at: int) -> None:
+        self.writes += 1
+        self.store.update(items)
+        self.expiry.update(dict.fromkeys(items, expire_at))
+
+
+NOW = ny(2026, 12, 16, 10, 0)
+
+
+def response_cache(store: Any) -> ResponseCache:
+    return ResponseCache(store, WeekdayCalendar(), clock=lambda: NOW, jitter=lambda a, b: 0)
+
+
+def key(symbol: str) -> str:
+    value: str = make_key("test", "v1", symbol)
+    return value
+
+
+async def run_batch(cache: ResponseCache, symbols: list[str], fetch: Any) -> dict[str, Any]:
+    result: dict[str, Any] = await cache.run(
+        ROLLING, symbols, key, fetch, lambda f: collect_batch(symbols, f, "companies")
+    )
+    return result
+
+
+async def test_batch_warms_single_item() -> None:
+    store = FakeCache()
+    cache = response_cache(store)
+    fetch = AsyncMock(side_effect=lambda symbol: {"symbol": symbol, "price": 1.5})
+
+    first = await run_batch(cache, ["AAPL", "NVDA", "IBM"], fetch)
+    assert fetch.await_count == 3
+    assert set(store.store) == {key("AAPL"), key("NVDA"), key("IBM")}
+    assert set(store.expiry.values()) == {int(ny(2026, 12, 16, 10, 1, 30).timestamp())}
+    assert (store.reads, store.writes) == (1, 1)  # one MGET, one pipelined write
+
+    second = await run_batch(cache, ["AAPL"], fetch)
+    assert fetch.await_count == 3  # served from cache
+    assert second["companies"] == [first["companies"][0]]
+    assert second["summary"] == {"requested": 1, "successful": 1, "failed": 0}
+
+
+async def test_partial_hit_computes_only_misses() -> None:
+    store = FakeCache()
+    cache = response_cache(store)
+    store.store[key("AAPL")] = '{"symbol":"AAPL","price":9.0}'
+    fetch = AsyncMock(side_effect=lambda symbol: {"symbol": symbol, "price": 1.0})
+
+    result = await run_batch(cache, ["AAPL", "MSFT"], fetch)
+    fetch.assert_awaited_once_with("MSFT")
+    assert result["companies"] == [
+        {"symbol": "AAPL", "price": 9.0},
+        {"symbol": "MSFT", "price": 1.0},
+    ]
+
+
+async def test_errors_are_not_cached() -> None:
+    store = FakeCache()
+    cache = response_cache(store)
+
+    async def fetch(symbol: str) -> dict[str, Any]:
+        if symbol == "BAD":
+            raise MarketDataError("nope", "SYMBOL_NOT_FOUND", retryable=False)
+        return {"symbol": symbol}
+
+    result = await run_batch(cache, ["AAPL", "BAD"], fetch)
+    assert result["summary"]["failed"] == 1
+    assert set(store.store) == {key("AAPL")}
+
+
+async def test_store_failure_falls_back_to_live() -> None:
+    broken = MagicMock()
+    broken.get_many = AsyncMock(side_effect=RuntimeError("down"))
+    broken.set_many = AsyncMock(side_effect=RuntimeError("down"))
+    fetch = AsyncMock(side_effect=lambda symbol: {"symbol": symbol})
+    result = await run_batch(response_cache(broken), ["AAPL"], fetch)
+    assert result["companies"] == [{"symbol": "AAPL"}]
+
+
+async def test_unreadable_entry_is_refetched() -> None:
+    store = FakeCache()
+    store.store[key("AAPL")] = "{not json"
+    fetch = AsyncMock(side_effect=lambda symbol: {"symbol": symbol})
+    result = await run_batch(response_cache(store), ["AAPL"], fetch)
+    assert result["companies"] == [{"symbol": "AAPL"}]
+    fetch.assert_awaited_once()
+
+
+# ---------- Redis store ----------
+def redis_client() -> MagicMock:
+    client = MagicMock()
+    client.mget = AsyncMock(return_value=["v1", None, b"v3"])
+    pipe = MagicMock()
+    pipe.execute = AsyncMock(return_value=[True])
+    client.pipeline.return_value = pipe
+    return client
+
+
+async def test_redis_cache_reads_and_writes_with_exat() -> None:
+    client = redis_client()
+    cache = RedisCache(client, CacheSwitch(enabled=True))
+    assert await cache.get_many(["a", "b", "c"]) == {"a": "v1", "c": "v3"}
+    await cache.set_many({"a": "1", "b": "2"}, expire_at=1_800_000_000)
+    pipe = client.pipeline.return_value
+    client.pipeline.assert_called_once_with(transaction=False)
+    pipe.set.assert_any_call("a", "1", exat=1_800_000_000)
+    pipe.set.assert_any_call("b", "2", exat=1_800_000_000)
+    pipe.execute.assert_awaited_once()
+
+
+async def test_redis_cache_switch_off_bypasses_redis() -> None:
+    client = redis_client()
+    switch = CacheSwitch(enabled=False)
+    cache = RedisCache(client, switch)
+    assert await cache.get_many(["a"]) == {}
+    await cache.set_many({"a": "1"}, expire_at=1)
+    client.mget.assert_not_awaited()
+    client.pipeline.assert_not_called()
+    switch.enable()
+    assert await cache.get_many(["a"]) == {"a": "v1"}
+
+
+async def test_redis_cache_fails_open() -> None:
+    client = redis_client()
+    client.mget.side_effect = RedisConnectionError("refused")
+    client.pipeline.return_value.execute.side_effect = TimeoutError()
+    cache = RedisCache(client, CacheSwitch(enabled=True))
+    assert await cache.get_many(["a"]) == {}
+    await cache.set_many({"a": "1"}, expire_at=1)  # no exception
+
+
+# ---------- service wiring ----------
+async def test_company_summary_cached_per_symbol() -> None:
+    store = FakeCache()
+    service = CompanyService(AsyncMock(spec=CompanyAdapter), cache=response_cache(store))
+    fetch = AsyncMock(side_effect=lambda symbol: {"symbol": symbol, "price": 2.0})
+    service._summary = fetch
+
+    await service.get_summary(["aapl", "NVDA"])
+    again = await service.get_summary("AAPL")
+    assert fetch.await_count == 2
+    assert again["companies"] == [{"symbol": "AAPL", "price": 2.0}]
+    assert make_key("company_summary", "v1", "AAPL") in store.store
+
+
+async def test_analyst_consensus_cached_and_errors_not_cached() -> None:
+    adapter = AsyncMock(spec=AnalystAdapter)
+    counts = {"strongBuy": 2, "buy": 58, "hold": 16, "sell": 3, "strongSell": 0}
+
+    async def consensus(symbol: str) -> dict[str, Any]:
+        if symbol == "BAD":
+            raise RuntimeError("boom")
+        return {"symbol": symbol, "analystConsensus": dict(counts)}
+
+    adapter.get_analyst_consensus.side_effect = consensus
+    store = FakeCache()
+    service = AnalystService(adapter, cache=response_cache(store))
+
+    first = await service.get_consensus(["NVDA", "BAD"])
+    second = await service.get_consensus("NVDA")
+    assert adapter.get_analyst_consensus.await_count == 2
+    assert second["consensus"] == first["consensus"]
+    assert first["errors"][0]["symbol"] == "BAD"
+    assert set(store.store) == {make_key("analyst_consensus", "v1", "NVDA")}
+    # Analyst policy: written 10:00 -> expires 12:00.
+    noon = int(ny(2026, 12, 16, 12, 0).timestamp())
+    assert store.expiry[make_key("analyst_consensus", "v1", "NVDA")] == noon

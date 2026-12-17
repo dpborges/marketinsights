@@ -1,5 +1,6 @@
 """Service factory for dependency injection"""
 
+from .cache.helper import ResponseCache
 from .config.settings import SDKSettings
 from .config.stop_loss_settings import StopLossSettings
 from .domain.exceptions import ConfigurationError
@@ -21,8 +22,9 @@ from .services.sector_summary_service import SectorSummaryService
 class ServiceFactory:
     """Factory for creating services with proper dependencies"""
 
-    def __init__(self, settings: SDKSettings) -> None:
+    def __init__(self, settings: SDKSettings, response_cache: ResponseCache | None = None) -> None:
         self.settings = settings
+        self.response_cache = response_cache
 
     def create_sector_performance_service(self) -> SectorPerformanceService:
         """Create sector performance service with configured adapter"""
@@ -48,7 +50,8 @@ class ServiceFactory:
         if not api_key or not api_key.strip():
             raise ConfigurationError("Analyst provider credentials are not configured.")
         return AnalystService(
-            FMPAnalystAdapter(api_key=api_key, timeout=self.settings.providers.request_timeout)
+            FMPAnalystAdapter(api_key=api_key, timeout=self.settings.providers.request_timeout),
+            cache=self.response_cache,
         )
 
     def create_company_service(self) -> CompanyService:
@@ -66,14 +69,16 @@ class ServiceFactory:
             )
         except ProviderError as exc:
             raise translate_provider_error(exc) from exc
-        return CompanyService(adapter)
+        return CompanyService(adapter, cache=self.response_cache)
 
     def create_calculation_service(
         self,
         settings: StopLossSettings | None = None,
     ) -> CalculationService:
         """Create stop-loss calculations backed by the company SDK."""
-        return CalculationService(self.create_company_service(), settings)
+        return CalculationService(
+            self.create_company_service(), settings, cache=self.response_cache
+        )
 
     def _build_adapter(self) -> FMPAdapter:
         if self.settings.provider.lower() == "fmp":
