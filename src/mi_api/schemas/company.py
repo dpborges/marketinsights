@@ -1,5 +1,6 @@
 """Company response contracts preserving all SDK profile fields."""
 
+from decimal import Decimal
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,6 +35,15 @@ class CompanySummary(BaseModel):
     industry: str | None
 
 
+class CompanyPriceQuote(BaseModel):
+    """Short quote; price and change are Decimals serialized as JSON strings."""
+
+    symbol: str
+    price: Decimal | None
+    change: Decimal | None
+    volume: int | None
+
+
 class CompanyProfileResponse(BaseModel):
     companies: list[CompanyProfile]
     errors: list[CompanyItemError]
@@ -42,6 +52,12 @@ class CompanyProfileResponse(BaseModel):
 
 class CompanySummaryResponse(BaseModel):
     companies: list[CompanySummary]
+    errors: list[CompanyItemError]
+    summary: BatchSummary
+
+
+class CompanyPriceQuoteResponse(BaseModel):
+    quotes: list[CompanyPriceQuote]
     errors: list[CompanyItemError]
     summary: BatchSummary
 

@@ -2,7 +2,9 @@
 
 GET /api/v1/company/profile?symbols=META,MSFT returns full company profiles.
 GET /api/v1/company/summary?symbols=META returns selected company fields.
-Both preserve SDK companies, errors, and summary. Item failures return HTTP 200;
+GET /api/v1/company/price-quote?symbols=AAPL returns price, change, and volume.
+Profile and summary return SDK companies; price-quote returns quotes. All include
+errors and summary. Item failures return HTTP 200;
 invalid queries return 400; operation-wide outages/timeouts return 503/504.
 """
 
@@ -13,6 +15,7 @@ from fastapi import APIRouter, Depends
 from mi_api.dependencies.company import get_company_service, get_company_symbols
 from mi_api.schemas.company import (
     CompanyOperationErrorResponse,
+    CompanyPriceQuoteResponse,
     CompanyProfileResponse,
     CompanySummaryResponse,
 )
@@ -49,3 +52,14 @@ async def company_summary(
 ) -> CompanySummaryResponse:
     """Return symbol, name, price, sector, and industry with batch diagnostics."""
     return CompanySummaryResponse.model_validate(await service.get_summary(symbols))
+
+
+@router.get(
+    "/price-quote", response_model=CompanyPriceQuoteResponse, summary="Get short price quotes"
+)
+async def company_price_quote(
+    symbols: Annotated[list[str], Depends(get_company_symbols)],
+    service: Annotated[CompanyService, Depends(get_company_service)],
+) -> CompanyPriceQuoteResponse:
+    """Return symbol, price, change, and volume with batch diagnostics."""
+    return CompanyPriceQuoteResponse.model_validate(await service.get_price_quote(symbols))

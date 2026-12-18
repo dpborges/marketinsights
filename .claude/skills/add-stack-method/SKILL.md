@@ -7,6 +7,8 @@ description: Add a new market-data method across all three layers (FMP provider 
 
 Arguments (optional): `<domain> <method> [description]`. If missing, ask for the domain (`company`, `analyst`, `sector`, …), method name, FMP endpoint, and the API route shape.
 
+For a brand-new service (new domain logic, settings, cache policy), use `.github/prompt_templates/three-layer-templates/build-service-SERVICENAME-template.md` instead.
+
 Use the **company** domain as the reference implementation at every layer. Read the existing method closest to the new one before writing.
 
 ## 1. Provider (adapter)
@@ -24,6 +26,7 @@ Use the **company** domain as the reference implementation at every layer. Read 
 ## 3. SDK service
 - Add the method to `src/mi_sdk/services/<domain>_service.py`; translate `ProviderError` → `MarketDataError` via `translate_provider_error` (`services/batch_result_handler.py`).
 - New service or adapter: wire it in `src/mi_sdk/factory.py` (`create_<domain>_service`).
+- If the method fetches provider data, wrap its per-item step with `run_cached` and add a policy to `POLICIES` (`.claude/rules/caching.md`).
 - Tests in `tests/sdk/test_<domain>_service.py` with a mocked adapter.
 
 ## 4. API

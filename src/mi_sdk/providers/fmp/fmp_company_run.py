@@ -1,10 +1,13 @@
-"""Interactive company profile and historical pricing validation."""
+"""Interactive company profile, price quote, and historical pricing validation."""
 # Run from the repository root in PowerShell:
 # $env:PYTHONPATH = 'src'; ./.venv/Scripts/python.exe -m mi_sdk.providers.fmp.fmp_company_run
 # Append get_profile AAPL for a non-interactive request.
+# Or append get_price_quote AAPL.
 # Or append get_historical_pricing NVDA 2026-03-01 2026-09-28.
 # Run from the repository root using gitbash:
 # PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.providers.fmp.fmp_company_run
+# Same appended arguments, e.g. get_price_quote AAPL.
+# On Linux/WSL: PYTHONPATH=src ./.venv/bin/python -m mi_sdk.providers.fmp.fmp_company_run
 
 import asyncio
 import json
@@ -16,6 +19,7 @@ from .fmp_company import FMPCompanyAdapter
 
 METHODS = {
     "get_profile": "Full company profile; parameters: SYMBOL (e.g. AAPL)",
+    "get_price_quote": "Short price quote (price, change, volume); parameters: SYMBOL (e.g. AAPL)",
     "get_historical_pricing": (
         "Daily historical pricing; parameters: SYMBOL FROM_DATE TO_DATE "
         "(e.g. NVDA 2026-03-01 2026-09-28)"
@@ -27,6 +31,8 @@ async def _run(method: str, parameters: list[str]) -> None:
     adapter = FMPCompanyAdapter()
     if method == "get_profile":
         result = await adapter.get_profile(parameters[0])
+    elif method == "get_price_quote":
+        result = await adapter.get_price_quote(parameters[0])
     else:
         result = await adapter.get_historical_pricing(*parameters)
     print(json.dumps({"data": result, "error": {}}, indent=2))
@@ -52,7 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args[0] == "get_historical_pricing":
                 args.append(input("from_date (YYYY-MM-DD, e.g. 2026-03-01): ").strip())
                 args.append(input("to_date (YYYY-MM-DD, e.g. 2026-09-28): ").strip())
-        expected = 2 if args[0] == "get_profile" else 4
+        expected = 4 if args[0] == "get_historical_pricing" else 2
         if len(args) != expected:
             raise ProviderError(
                 f"Expected parameters for {args[0]}: {METHODS[args[0]]}",

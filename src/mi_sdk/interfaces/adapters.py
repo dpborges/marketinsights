@@ -45,6 +45,10 @@ class CompanyAdapter(Protocol):
         """Return raw profile fields, including symbol and companyName."""
         ...
 
+    async def get_price_quote(self, symbol: str) -> Any:
+        """Return an array with one {symbol, price, change, volume} quote, or no match."""
+        ...
+
     async def get_historical_pricing(self, symbol: str, from_date: str, to_date: str) -> Any:
         """Return daily price records as an array or a data-wrapped array."""
         ...

@@ -1,30 +1,40 @@
-"""Validated analyst API response contracts."""
+"""Validated analyst API response contracts.
+
+Python fields are snake_case; JSON uses camelCase aliases.
+"""
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 Count = Annotated[int, Field(ge=0, strict=True)]
 Price = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
-class AnalystError(BaseModel):
+class AnalystModel(BaseModel):
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, serialize_by_alias=True
+    )
+
+
+class AnalystError(AnalystModel):
     symbol: str
     code: str
     message: str
 
 
-class AnalystConsensus(BaseModel):
+class AnalystConsensus(AnalystModel):
     symbol: str
-    strongBuy: Count
+    strong_buy: Count
     buy: Count
     hold: Count
     sell: Count
-    strongSell: Count
+    strong_sell: Count
     recommendation: Literal["strongBuy", "buy", "hold", "sell", "strongSell"]
 
 
-class AnalystPriceTarget(BaseModel):
+class AnalystPriceTarget(AnalystModel):
     symbol: str
     high: Price
     low: Price
@@ -32,11 +42,11 @@ class AnalystPriceTarget(BaseModel):
     consensus: Price
 
 
-class AnalystConsensusResponse(BaseModel):
+class AnalystConsensusResponse(AnalystModel):
     consensus: list[AnalystConsensus]
     errors: list[AnalystError]
 
 
-class AnalystTargetsResponse(BaseModel):
-    priceTargets: list[AnalystPriceTarget]
+class AnalystTargetsResponse(AnalystModel):
+    price_targets: list[AnalystPriceTarget]
     errors: list[AnalystError]

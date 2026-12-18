@@ -1,6 +1,7 @@
 """Run: .venv/Scripts/python.exe -m pytest tests/api/test_calculation.py --no-cov"""
 
 from collections.abc import AsyncIterator
+from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -45,7 +46,34 @@ def service() -> AsyncMock:
         "errors": [],
         "summary": {"requested": len(symbols), "successful": len(symbols), "failed": 0},
     }
+    source.get_risk_reward.side_effect = lambda symbols, horizons: {
+        "companies": [
+            {
+                "symbol": symbol,
+                "currentPrice": Decimal("180.00"),
+                "targetPrice": Decimal("210.00"),
+                "horizons": {
+                    horizon: {
+                        "stopLoss": Decimal("170.00"),
+                        "risk": Decimal("10.00"),
+                        "reward": Decimal("30.00"),
+                        "riskRewardRatio": Decimal("3.00"),
+                        "upsidePct": Decimal("16.67"),
+                        "downsidePct": Decimal("5.56"),
+                        "riskLevel": "very low",
+                    }
+                    for horizon in horizons
+                },
+            }
+            for symbol in symbols
+        ],
+        "errors": [],
+        "summary": {"requested": len(symbols), "successful": len(symbols), "failed": 0},
+    }
     return source
+
+
+ENDPOINTS = {"stop-loss": "get_stop_loss", "risk-reward": "get_risk_reward"}
 
 
 @pytest.fixture
@@ -93,6 +121,7 @@ async def test_success(
     service.get_stop_loss.assert_awaited_once_with(expected_symbols, expected_horizons)
 
 
+@pytest.mark.parametrize("endpoint", list(ENDPOINTS))
 @pytest.mark.parametrize(
     "params,parameter,message",
     [
@@ -122,11 +151,12 @@ async def test_validation_before_construction(
     params: dict[str, str],
     parameter: str,
     message: str,
+    endpoint: str,
 ) -> None:
     application.dependency_overrides.clear()
     factory = Mock(side_effect=AssertionError("Must validate before construction"))
     monkeypatch.setattr("mi_api.dependencies.calculation.ServiceFactory", factory)
-    response = await client.get("/api/v1/calculation/stop-loss", params=params)
+    response = await client.get(f"/api/v1/calculation/{endpoint}", params=params)
     assert response.status_code == 400
     error = response.json()["error"]
     assert error["message"] == message
@@ -155,6 +185,7 @@ async def test_item_failures(
     assert response.json() == payload
 
 
+@pytest.mark.parametrize("endpoint", list(ENDPOINTS))
 @pytest.mark.parametrize(
     "code,status",
     [
@@ -175,14 +206,15 @@ async def test_sdk_exception_mapping(
     service: AsyncMock,
     code: str,
     status: int,
+    endpoint: str,
 ) -> None:
-    service.get_stop_loss.side_effect = MarketDataError(
+    getattr(service, ENDPOINTS[endpoint]).side_effect = MarketDataError(
         "Operation failed",
         code,
         provider="private-provider",
         retryable=True,
     )
-    response = await client.get("/api/v1/calculation/stop-loss?symbols=META")
+    response = await client.get(f"/api/v1/calculation/{endpoint}?symbols=META")
     assert response.status_code == status
     assert response.json()["error"]["code"] == code
     assert "private-provider" not in response.text
@@ -215,8 +247,69 @@ async def test_dependency_wiring(
 
 async def test_openapi(client: httpx.AsyncClient) -> None:
     schema = (await client.get("/openapi.json")).json()
-    operation = schema["paths"]["/api/v1/calculation/stop-loss"]["get"]
-    assert operation["tags"] == ["calculation"]
-    assert {"200", "400", "503", "504"} <= set(operation["responses"])
-    assert {p["name"] for p in operation["parameters"]} == {"symbols", "horizons"}
+    for endpoint in ENDPOINTS:
+        operation = schema["paths"][f"/api/v1/calculation/{endpoint}"]["get"]
+        assert operation["tags"] == ["calculation"]
+        assert {"200", "400", "503", "504"} <= set(operation["responses"])
+        assert {p["name"] for p in operation["parameters"]} == {"symbols", "horizons"}
     assert (await client.get("/docs")).status_code == 200
+
+
+# ---------- risk-reward ----------
+@pytest.mark.parametrize(
+    "params,expected_symbols,expected_horizons",
+    [
+        ({"symbols": "aapl"}, ["AAPL"], ["SHORT"]),
+        (
+            {"symbols": "AAPL,msft", "horizons": "medium,SHORT"},
+            ["AAPL", "MSFT"],
+            ["MEDIUM", "SHORT"],
+        ),
+    ],
+)
+async def test_risk_reward_success(
+    client: httpx.AsyncClient,
+    service: AsyncMock,
+    params: dict[str, str],
+    expected_symbols: list[str],
+    expected_horizons: list[str],
+) -> None:
+    response = await client.get("/api/v1/calculation/risk-reward", params=params)
+    assert response.status_code == 200
+    service.get_risk_reward.assert_awaited_once_with(expected_symbols, expected_horizons)
+    body = response.json()
+    assert [c["symbol"] for c in body["companies"]] == expected_symbols
+    first = body["companies"][0]
+    assert (first["currentPrice"], first["targetPrice"]) == ("180.00", "210.00")
+    assert list(first["horizons"]) == expected_horizons
+    assert first["horizons"][expected_horizons[0]] == {
+        "stopLoss": "170.00",
+        "risk": "10.00",
+        "reward": "30.00",
+        "riskRewardRatio": "3.00",
+        "upsidePct": "16.67",
+        "downsidePct": "5.56",
+        "riskLevel": "very low",
+    }
+
+
+async def test_risk_reward_item_failures(client: httpx.AsyncClient, service: AsyncMock) -> None:
+    payload = service.get_risk_reward.side_effect(["AAPL"], ["SHORT"])
+    payload["errors"] = [
+        {"symbol": "IBM", "code": "INVALID_STOP_LOSS", "message": "Stop.", "retryable": False}
+    ]
+    payload["summary"] = {"requested": 2, "successful": 1, "failed": 1}
+    service.get_risk_reward.side_effect = None
+    service.get_risk_reward.return_value = payload
+    response = await client.get("/api/v1/calculation/risk-reward?symbols=AAPL,IBM")
+    assert response.status_code == 200
+    assert response.json()["errors"] == payload["errors"]
+    assert response.json()["summary"] == payload["summary"]
+
+
+async def test_risk_reward_invalid_response(client: httpx.AsyncClient, service: AsyncMock) -> None:
+    payload = service.get_risk_reward.side_effect(["AAPL"], ["SHORT"])
+    payload["companies"][0]["horizons"]["SHORT"]["riskLevel"] = "extreme"
+    service.get_risk_reward.side_effect = None
+    service.get_risk_reward.return_value = payload
+    assert (await client.get("/api/v1/calculation/risk-reward?symbols=AAPL")).status_code == 500

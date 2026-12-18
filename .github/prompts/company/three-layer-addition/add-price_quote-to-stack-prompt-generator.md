@@ -86,10 +86,9 @@ Step (2) Implement the SDK and test it. Complete documentation instructions for 
 
 Step (3) Implement the FAST API layer and test it. Complete documenation instructions for this layer as well.
 
-
 **Context:**
-- Architecture: 		  .gitlab/copilot-instructions.md
-- SDK Design: 		    docs/sdk-architecture.md
+- Architecture: 		  .claude/CLAUDE.md
+- SDK Design: 		    docs/sdk/architecture.md
 - FMP Provider Directory: src/mi_sdk/providers/fmp
 - SDK Directory       src/mi_sdk/services
 - FASTAPI Directory:  src/mi_api

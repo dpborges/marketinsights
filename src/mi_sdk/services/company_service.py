@@ -1,9 +1,10 @@
-"""Asynchronous company profiles, summaries, and historical daily prices."""
+"""Asynchronous company profiles, summaries, price quotes, and historical daily prices."""
 
 import calendar
 import re
 from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from ..cache.helper import ResponseCache, make_key, run_cached
@@ -120,14 +121,29 @@ class CompanyService:
         """Return symbol, name, price, sector, and industry with batch diagnostics."""
         return await self._cached_batch("company_summary", symbols, self._summary)
 
+    async def get_price_quote(self, symbols: str | list[str] | None = None) -> dict[str, Any]:
+        """Return symbol, price, change, and volume per symbol with batch diagnostics.
+
+        price and change are Decimal; volume is an int. Results are keyed "quotes".
+        """
+        result = await self._cached_batch(
+            "company_price_quote", symbols, self._price_quote, result_key="quotes"
+        )
+        # Cache hits store Decimals as strings; restore them so callers always get Decimal.
+        for item in result["quotes"]:
+            item["price"] = self._to_decimal(item.get("price"))
+            item["change"] = self._to_decimal(item.get("change"))
+        return result
+
     async def _cached_batch(
         self,
         namespace: str,
         symbols: str | list[str] | None,
         fetch: Callable[[str], Awaitable[dict[str, Any]]],
+        result_key: str = "companies",
     ) -> dict[str, Any]:
         if self._cache is None:
-            return await collect_batch(symbols, fetch, "companies")
+            return await collect_batch(symbols, fetch, result_key)
         requested = normalize_symbols(symbols)
         return await run_cached(
             self._cache,
@@ -135,7 +151,7 @@ class CompanyService:
             requested,
             lambda symbol: make_key(namespace, "v1", symbol),
             fetch,
-            lambda cached: collect_batch(requested, cached, "companies"),
+            lambda cached: collect_batch(requested, cached, result_key),
         )
 
     async def _profile(self, symbol: str) -> dict[str, Any]:
@@ -168,3 +184,61 @@ class CompanyService:
             "sector": profile.get("sector"),
             "industry": profile.get("industry"),
         }
+
+    async def _price_quote(self, symbol: str) -> dict[str, Any]:
+        payload = await self.adapter.get_price_quote(symbol)
+        if isinstance(payload, list) and not payload:
+            raise MarketDataError(
+                f"Symbol {symbol} was not found.",
+                "SYMBOL_NOT_FOUND",
+                retryable=False,
+            )
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 1
+            or not isinstance(payload[0], dict)
+            or payload[0].get("symbol") != symbol
+        ):
+            raise self._invalid_quote(symbol)
+        quote = payload[0]
+        try:
+            return {
+                "symbol": symbol,
+                "price": self._to_decimal(quote.get("price")),
+                "change": self._to_decimal(quote.get("change")),
+                "volume": self._to_int(quote.get("volume")),
+            }
+        except (TypeError, ValueError, InvalidOperation):
+            raise self._invalid_quote(symbol) from None
+
+    @staticmethod
+    def _invalid_quote(symbol: str) -> MarketDataError:
+        return MarketDataError(
+            f"Invalid price quote response for {symbol}.",
+            "PROVIDER_ERROR",
+            retryable=False,
+        )
+
+    @staticmethod
+    def _to_decimal(value: Any) -> Decimal | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, Decimal | int | float | str):
+            raise TypeError("Not a number.")
+        number = Decimal(str(value))
+        if not number.is_finite():
+            raise ValueError("Not a finite number.")
+        return number
+
+    @staticmethod
+    def _to_int(value: Any) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise TypeError("Not a number.")
+        # FMP can report intraday volume with a fraction (e.g. 1535260.63185):
+        # round to whole shares rather than failing the quote.
+        shares = Decimal(str(value))
+        if not shares.is_finite() or shares < 0:
+            raise ValueError("Not a valid volume.")
+        return int(shares.quantize(Decimal(1), rounding=ROUND_HALF_UP))

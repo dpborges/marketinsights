@@ -87,6 +87,8 @@ class FixedPolicy:
 
 POLICIES: dict[str, ExpiryPolicy] = {
     "CalculationService.get_stop_loss": RollingPolicy(ttl_seconds=90),
+    # Same policy as CompanyService (get_price_quote), whose price it uses.
+    "CalculationService.get_risk_reward": RollingPolicy(ttl_seconds=90),
     "CompanyService": RollingPolicy(ttl_seconds=90),
     "AnalystService": ScheduledPolicy(times=(PRE_OPEN, time(12, 0))),
     "SectorSummaryService": FixedPolicy(ttl_seconds=3 * 60 * 60),

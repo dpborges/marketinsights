@@ -128,6 +128,7 @@ def test_expiry_ts_adds_jitter_within_bounds(xnys: XNYSCalendar) -> None:
 def test_registry_has_every_service() -> None:
     assert set(POLICIES) == {
         "CalculationService.get_stop_loss",
+        "CalculationService.get_risk_reward",
         "CompanyService",
         "AnalystService",
         "SectorSummaryService",
@@ -304,6 +305,26 @@ async def test_company_summary_cached_per_symbol() -> None:
     assert fetch.await_count == 2
     assert again["companies"] == [{"symbol": "AAPL", "price": 2.0}]
     assert make_key("company_summary", "v1", "AAPL") in store.store
+
+
+async def test_company_price_quote_cached_per_symbol() -> None:
+    store = FakeCache()
+    adapter = AsyncMock(spec=CompanyAdapter)
+    adapter.get_price_quote.side_effect = lambda symbol: [
+        {"symbol": symbol, "price": 232.8, "change": 2.1, "volume": 10}
+    ]
+    service = CompanyService(adapter, cache=response_cache(store))
+
+    first = await service.get_price_quote(["aapl", "NVDA"])
+    again = await service.get_price_quote("AAPL")
+    assert adapter.get_price_quote.await_count == 2
+    assert first["quotes"][0]["price"] == Decimal("232.8")
+    # Decimals are stored as strings in Redis; the service restores them on a hit.
+    assert again["quotes"] == [
+        {"symbol": "AAPL", "price": Decimal("232.8"), "change": Decimal("2.1"), "volume": 10}
+    ]
+    assert make_key("company_price_quote", "v1", "AAPL") in store.store
+    assert make_key("company_summary", "v1", "AAPL") not in store.store
 
 
 async def test_analyst_consensus_cached_and_errors_not_cached() -> None:

@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import date
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -378,3 +379,110 @@ def test_factory_configuration_error(provider: str, key: str) -> None:
         ServiceFactory(settings).create_company_service()
     assert caught.value.error_code == "CONFIGURATION_ERROR"
     assert caught.value.retryable is False
+
+
+# ---------- get_price_quote ----------
+def quote(symbol: str) -> dict[str, Any]:
+    return {"symbol": symbol, "price": 232.8, "change": -2.1, "volume": 43124}
+
+
+@pytest.fixture
+def quote_adapter() -> AsyncMock:
+    source = AsyncMock(spec=CompanyAdapter)
+    source.get_price_quote.side_effect = lambda symbol: [quote(symbol)]
+    return source
+
+
+@pytest.mark.parametrize("symbols", ["IBM", ["NVDA", "META"]])
+async def test_get_price_quote(quote_adapter: AsyncMock, symbols: str | list[str]) -> None:
+    requested = [symbols] if isinstance(symbols, str) else symbols
+    result = await CompanyService(quote_adapter).get_price_quote(symbols)
+    assert result == {
+        "quotes": [
+            {"symbol": s, "price": Decimal("232.8"), "change": Decimal("-2.1"), "volume": 43124}
+            for s in requested
+        ],
+        "errors": [],
+        "summary": {"requested": len(requested), "successful": len(requested), "failed": 0},
+    }
+    assert all(isinstance(item["price"], Decimal) for item in result["quotes"])
+    quote_adapter.get_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("volume,expected", [(1535260.63185, 1535261), (10.5, 11), (10.49, 10)])
+async def test_price_quote_fractional_volume_is_rounded(
+    quote_adapter: AsyncMock, volume: float, expected: int
+) -> None:
+    quote_adapter.get_price_quote.side_effect = None
+    quote_adapter.get_price_quote.return_value = [
+        {"symbol": "IBM", "price": 279, "change": 8.18, "volume": volume}
+    ]
+    result = await CompanyService(quote_adapter).get_price_quote("IBM")
+    assert result["errors"] == []
+    assert result["quotes"][0]["volume"] == expected
+    assert result["quotes"][0]["price"] == Decimal("279")
+
+
+async def test_price_quote_null_fields(quote_adapter: AsyncMock) -> None:
+    quote_adapter.get_price_quote.side_effect = None
+    quote_adapter.get_price_quote.return_value = [
+        {"symbol": "IBM", "price": None, "change": None, "volume": 1.0e6}
+    ]
+    result = await CompanyService(quote_adapter).get_price_quote("IBM")
+    assert result["quotes"] == [{"symbol": "IBM", "price": None, "change": None, "volume": 1000000}]
+
+
+@pytest.mark.parametrize("symbols", [None, "", [], "NVDA,META", [f"SYM{i}" for i in range(11)]])
+async def test_price_quote_invalid_input(quote_adapter: AsyncMock, symbols: Any) -> None:
+    with pytest.raises(MarketDataError) as caught:
+        await CompanyService(quote_adapter).get_price_quote(symbols)
+    assert caught.value.error_code == "BAD_REQUEST"
+    quote_adapter.get_price_quote.assert_not_awaited()
+
+
+async def test_price_quote_not_found_and_partial(quote_adapter: AsyncMock) -> None:
+    quote_adapter.get_price_quote.side_effect = [
+        [],
+        ProviderError("Slow down.", "FMP", "RATE_LIMIT_EXCEEDED", 429, True),
+        [quote("IBM")],
+    ]
+    result = await CompanyService(quote_adapter).get_price_quote(["BAD", "NVDA", "IBM"])
+    assert result["summary"] == {"requested": 3, "successful": 1, "failed": 2}
+    assert [error["code"] for error in result["errors"]] == [
+        "SYMBOL_NOT_FOUND",
+        "RATE_LIMIT_EXCEEDED",
+    ]
+    assert result["quotes"][0]["symbol"] == "IBM"
+
+
+async def test_price_quote_operation_failure(quote_adapter: AsyncMock) -> None:
+    quote_adapter.get_price_quote.side_effect = ProviderError(
+        "Timed out.", "FMP", "PROVIDER_TIMEOUT", None, True
+    )
+    with pytest.raises(MarketDataError) as caught:
+        await CompanyService(quote_adapter).get_price_quote(["IBM", "NVDA"])
+    assert caught.value.error_code == "PROVIDER_TIMEOUT"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {},
+        [1],
+        [{"symbol": "OTHER", "price": 1}],
+        [quote("IBM")] * 2,
+        [{"symbol": "IBM", "price": "abc"}],
+        [{"symbol": "IBM", "price": True}],
+        [{"symbol": "IBM", "price": float("nan")}],
+        [{"symbol": "IBM", "price": 1, "volume": -1}],
+        [{"symbol": "IBM", "price": 1, "volume": float("inf")}],
+        [{"symbol": "IBM", "price": 1, "volume": "100"}],
+    ],
+)
+async def test_price_quote_malformed(quote_adapter: AsyncMock, payload: Any) -> None:
+    quote_adapter.get_price_quote.side_effect = None
+    quote_adapter.get_price_quote.return_value = payload
+    result = await CompanyService(quote_adapter).get_price_quote("IBM")
+    assert result["quotes"] == []
+    assert result["errors"][0]["code"] == "PROVIDER_ERROR"

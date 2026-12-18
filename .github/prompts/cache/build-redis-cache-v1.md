@@ -22,6 +22,7 @@ Keys expire at an absolute time (`EXAT`), computed by each service's policy.
 | Service | Policy | Market window | After close, weekends, holidays |
 |---|---|---|---|
 | `CalculationService.get_stop_loss` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
+| `CalculationService.get_risk_reward` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
 | `CompanyService` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
 | `AnalystService` | `ScheduledPolicy((09:29, 12:00))` | Expires at 09:29 and 12:00 | Held until next trading day 09:29 |
 | `SectorSummaryService` / `SectorLeadershipService` | `FixedPolicy(10800)` | Expires 3 h after it's written | Expires 3 h after it's written |

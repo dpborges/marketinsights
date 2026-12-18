@@ -21,6 +21,7 @@ API = os.environ.get("LIVE_API_URL", "http://localhost:8000")
 REDIS = os.environ.get("LIVE_REDIS_URL", "redis://localhost:6379/0")
 SYMBOL = "AAPL"
 STOP_LOSS = f"/api/v1/calculation/stop-loss?symbols={SYMBOL}&horizons=SHORT"
+RISK_REWARD = f"/api/v1/calculation/risk-reward?symbols={SYMBOL}&horizons=SHORT"
 
 
 def admin_key() -> str:
@@ -51,15 +52,19 @@ async def api() -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
+@pytest.mark.parametrize(
+    "path,namespace",
+    [(STOP_LOSS, "stop_loss"), (RISK_REWARD, "risk_reward")],
+)
 async def test_second_request_served_from_cache(
-    api: httpx.AsyncClient, redis: redis_async.Redis
+    api: httpx.AsyncClient, redis: redis_async.Redis, path: str, namespace: str
 ) -> None:
     headers = {"X-Admin-Key": admin_key()}
     state = await api.get("/api/v1/admin/cache", headers=headers)
     assert state.status_code == 200, state.text
     was_enabled = state.json()["enabled"]
 
-    pattern = f"mi:stop_loss:v1:{SYMBOL}:SHORT:*"
+    pattern = f"mi:{namespace}:v1:{SYMBOL}:SHORT:*"
     stale = [key async for key in redis.scan_iter(match=pattern)]
     if stale:
         await redis.delete(*stale)
@@ -67,7 +72,7 @@ async def test_second_request_served_from_cache(
     try:
         await api.put("/api/v1/admin/cache", json={"enabled": True}, headers=headers)
 
-        live = await api.get(STOP_LOSS)
+        live = await api.get(path)
         assert live.status_code == 200, live.text
         live_body = live.json()
         assert live_body["summary"]["successful"] == 1, live_body
@@ -79,7 +84,7 @@ async def test_second_request_served_from_cache(
         assert json.loads(cached_entry) == live_body["companies"][0]
         assert await redis.ttl(keys[0]) > 0  # has an expiry
 
-        cached = await api.get(STOP_LOSS)
+        cached = await api.get(path)
         assert cached.status_code == 200
         assert cached.json() == live_body
     finally:

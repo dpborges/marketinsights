@@ -34,6 +34,10 @@ class FMPCompanyAdapter:
         """Return the provider JSON unchanged for one stock symbol, e.g. AAPL."""
         return await self._request("profile", {"symbol": self._validate_symbol(symbol)})
 
+    async def get_price_quote(self, symbol: str) -> Any:
+        """Return the raw short quote (symbol, price, change, volume) for one symbol, e.g. AAPL."""
+        return await self._request("quote-short", {"symbol": self._validate_symbol(symbol)})
+
     async def get_historical_pricing(
         self, symbol: str, from_date: str | None = None, to_date: str | None = None
     ) -> Any:

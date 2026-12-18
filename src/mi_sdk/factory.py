@@ -75,9 +75,12 @@ class ServiceFactory:
         self,
         settings: StopLossSettings | None = None,
     ) -> CalculationService:
-        """Create stop-loss calculations backed by the company SDK."""
+        """Create stop-loss and risk-reward calculations backed by the company and analyst SDKs."""
         return CalculationService(
-            self.create_company_service(), settings, cache=self.response_cache
+            self.create_company_service(),
+            settings,
+            cache=self.response_cache,
+            analyst_service=self.create_analyst_service(),
         )
 
     def _build_adapter(self) -> FMPAdapter:

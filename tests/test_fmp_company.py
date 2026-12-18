@@ -39,6 +39,48 @@ async def test_raw_response(http_get: AsyncMock, payload: object) -> None:
 
 
 @pytest.mark.parametrize(
+    "payload",
+    [[{"symbol": "AAPL", "price": 232.8, "change": 2.1, "volume": 43124}], []],
+)
+async def test_price_quote_raw_response(http_get: AsyncMock, payload: object) -> None:
+    http_get.return_value = httpx.Response(
+        200, json=payload, request=httpx.Request("GET", "https://example.test")
+    )
+    assert await FMPCompanyAdapter(api_key="secret").get_price_quote(" aapl ") == payload
+    http_get.assert_awaited_once_with(
+        "https://financialmodelingprep.com/stable/quote-short",
+        params={"symbol": "AAPL", "apikey": "secret"},
+    )
+
+
+async def test_price_quote_http_error(http_get: AsyncMock) -> None:
+    http_get.return_value = httpx.Response(
+        429, request=httpx.Request("GET", "https://example.test?apikey=secret")
+    )
+    with pytest.raises(ProviderError) as caught:
+        await FMPCompanyAdapter(api_key="secret").get_price_quote("AAPL")
+    assert "secret" not in str(caught.value)
+    assert caught.value.error_code == "RATE_LIMIT_EXCEEDED"
+    assert caught.value.retryable is True
+
+
+async def test_price_quote_transport_error(http_get: AsyncMock) -> None:
+    http_get.side_effect = httpx.ConnectError("secret")
+    with pytest.raises(ProviderError) as caught:
+        await FMPCompanyAdapter(api_key="secret").get_price_quote("AAPL")
+    assert caught.value.error_code == "PROVIDER_UNAVAILABLE"
+    assert "secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize("symbol", ["", "AAPL,NVDA", None])
+async def test_price_quote_invalid_symbol(http_get: AsyncMock, symbol: str) -> None:
+    with pytest.raises(ProviderError) as caught:
+        await FMPCompanyAdapter(api_key="secret").get_price_quote(symbol)
+    assert caught.value.error_code == "BAD_REQUEST"
+    http_get.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     "status,code",
     [
         (401, "INVALID_API_KEY"),
@@ -131,7 +173,10 @@ def test_runners(
         assert "e.g. AAPL" in prompts[-1]
 
 
-@pytest.mark.parametrize("args", [["unknown"], ["get_profile", "AAPL", "NVDA"]])
+@pytest.mark.parametrize(
+    "args",
+    [["unknown"], ["get_profile", "AAPL", "NVDA"], ["get_price_quote", "AAPL", "NVDA"]],
+)
 def test_runner_usage_errors(args: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     assert fmp_company_run.main(args) == 1
     captured = capsys.readouterr()
@@ -220,3 +265,28 @@ def test_runner_missing_api_key(
     error = json.loads(capsys.readouterr().out)["error"]
     assert error["error_code"] == "CONFIGURATION_ERROR"
     assert error["provider"] == "FMP"
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_runner_price_quote(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], interactive: bool
+) -> None:
+    quote = [{"symbol": "AAPL", "price": 232.8, "change": 2.1, "volume": 43124}]
+    get_price_quote = AsyncMock(return_value=quote)
+    monkeypatch.setattr(FMPCompanyAdapter, "get_price_quote", get_price_quote)
+    monkeypatch.setenv("MARKET_FMP_API_KEY", "test-key")
+    answers = iter(["get_price_quote", "AAPL"])
+    prompts: list[str] = []
+
+    def answer(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert fmp_company_run.main([] if interactive else ["get_price_quote", "AAPL"]) == 0
+    get_price_quote.assert_awaited_once_with("AAPL")
+    output = capsys.readouterr().out
+    assert json.loads(output[output.index('{\n  "data"') :]) == {"data": quote, "error": {}}
+    if interactive:
+        assert "get_price_quote" in output
+        assert "e.g. AAPL" in prompts[-1]

@@ -132,8 +132,10 @@ class LeadershipInterpretation(BaseModel):
         "weak_sector",
         "mixed_transitional",
     ]
-    supports_entry: bool
+    supports_entry: bool = Field(alias="supportsEntry")
     reason: str
+
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class SectorLeader(BaseModel):

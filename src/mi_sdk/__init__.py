@@ -16,6 +16,7 @@ from .domain import (
     SymbolNotFoundError,
     UnsupportedOperationError,
 )
+from .domain.models.risk_reward import CompanyRiskReward, HorizonRiskReward, RiskLevel
 from .domain.models.stop_loss import InvestmentHorizon
 from .factory import ServiceFactory
 from .interfaces import SectorPerformanceService
@@ -30,6 +31,9 @@ __all__ = [
     "StopLossSettings",
     # Domain models
     "InvestmentHorizon",
+    "CompanyRiskReward",
+    "HorizonRiskReward",
+    "RiskLevel",
     "SectorPerformance",
     "SectorPerformanceRequest",
     "SectorPerformanceResponse",

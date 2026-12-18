@@ -89,7 +89,7 @@ async def test_leadership_returns_requested_count(
     for sector in payload["sectors"]:
         assert sector["outperformedBenchmark"] is True
         assert sector["interpretation"]["status"] == "strong_established_leader"
-        assert sector["interpretation"]["supports_entry"] is True
+        assert sector["interpretation"]["supportsEntry"] is True
         assert sector["interpretation"]["reason"]
     assert [
         call.kwargs["lookback_periods"] for call in adapter.get_historical_prices.await_args_list

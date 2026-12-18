@@ -1,6 +1,7 @@
 """Run: .venv/Scripts/python.exe -m pytest tests/api/test_company.py --no-cov"""
 
 from collections.abc import AsyncIterator
+from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -44,6 +45,14 @@ def service() -> AsyncMock:
         "errors": [],
         "summary": {"requested": len(symbols), "successful": len(symbols), "failed": 0},
     }
+    source.get_price_quote.side_effect = lambda symbols: {
+        "quotes": [
+            {"symbol": symbol, "price": Decimal("232.80"), "change": Decimal("-2.1"), "volume": 10}
+            for symbol in symbols
+        ],
+        "errors": [],
+        "summary": {"requested": len(symbols), "successful": len(symbols), "failed": 0},
+    }
     return source
 
 
@@ -69,13 +78,13 @@ async def test_success(
     client: httpx.AsyncClient, service: AsyncMock, endpoint: str, symbols: str
 ) -> None:
     response = await client.get(f"/api/v1/company/{endpoint}", params={"symbols": symbols})
-    method = getattr(service, f"get_{endpoint}")
+    method = getattr(service, f"get_{endpoint.replace('-', '_')}")
     assert response.status_code == 200
     assert response.json() == method.side_effect(symbols.split(","))
     method.assert_awaited_once_with(symbols.split(","))
 
 
-@pytest.mark.parametrize("endpoint", ["profile", "summary"])
+@pytest.mark.parametrize("endpoint", ["profile", "summary", "price-quote"])
 @pytest.mark.parametrize(
     "symbols,message",
     [
@@ -109,7 +118,7 @@ async def test_validation_before_construction(
     factory.assert_not_called()
 
 
-@pytest.mark.parametrize("endpoint", ["profile", "summary"])
+@pytest.mark.parametrize("endpoint", ["profile", "summary", "price-quote"])
 async def test_normalize_deduplicate(
     client: httpx.AsyncClient, service: AsyncMock, endpoint: str
 ) -> None:
@@ -118,7 +127,7 @@ async def test_normalize_deduplicate(
         params={"symbols": ",".join([" meta ", "META"] * 6 + ["msft"])},
     )
     assert response.status_code == 200
-    getattr(service, f"get_{endpoint}").assert_awaited_once_with(["META", "MSFT"])
+    getattr(service, f"get_{endpoint.replace('-', '_')}").assert_awaited_once_with(["META", "MSFT"])
     assert response.json()["summary"] == {"requested": 2, "successful": 2, "failed": 0}
 
 
@@ -127,7 +136,7 @@ async def test_normalize_deduplicate(
 async def test_item_failures(
     client: httpx.AsyncClient, service: AsyncMock, endpoint: str, all_failed: bool
 ) -> None:
-    method = getattr(service, f"get_{endpoint}")
+    method = getattr(service, f"get_{endpoint.replace('-', '_')}")
     payload = method.side_effect([] if all_failed else ["META"])
     failed = ["META", "MSFT"] if all_failed else ["MSFT"]
     payload["errors"] = [
@@ -142,7 +151,7 @@ async def test_item_failures(
     assert response.json() == payload
 
 
-@pytest.mark.parametrize("endpoint", ["profile", "summary"])
+@pytest.mark.parametrize("endpoint", ["profile", "summary", "price-quote"])
 @pytest.mark.parametrize(
     "code,status",
     [
@@ -156,7 +165,7 @@ async def test_item_failures(
 async def test_operation_error(
     client: httpx.AsyncClient, service: AsyncMock, endpoint: str, code: str, status: int
 ) -> None:
-    getattr(service, f"get_{endpoint}").side_effect = MarketDataError(
+    getattr(service, f"get_{endpoint.replace('-', '_')}").side_effect = MarketDataError(
         "Unable to process request.",
         code,
         provider="private-provider",
@@ -178,7 +187,7 @@ async def test_operation_error(
 async def test_invalid_response(
     client: httpx.AsyncClient, service: AsyncMock, endpoint: str
 ) -> None:
-    method = getattr(service, f"get_{endpoint}")
+    method = getattr(service, f"get_{endpoint.replace('-', '_')}")
     method.side_effect = None
     method.return_value = {
         "companies": [{}],
@@ -206,9 +215,57 @@ async def test_dependency_wiring(
 
 async def test_openapi(client: httpx.AsyncClient) -> None:
     schema = (await client.get("/openapi.json")).json()
-    for endpoint in ("profile", "summary"):
+    for endpoint in ("profile", "summary", "price-quote"):
         operation = schema["paths"][f"/api/v1/company/{endpoint}"]["get"]
         assert operation["tags"] == ["company"]
         assert {"200", "400", "503", "504"} <= set(operation["responses"])
         assert operation["parameters"][0]["name"] == "symbols"
     assert (await client.get("/docs")).status_code == 200
+
+
+async def test_price_quote_success(client: httpx.AsyncClient, service: AsyncMock) -> None:
+    response = await client.get("/api/v1/company/price-quote", params={"symbols": "aapl,MSFT"})
+    assert response.status_code == 200
+    service.get_price_quote.assert_awaited_once_with(["AAPL", "MSFT"])
+    assert response.json() == {
+        "quotes": [
+            {"symbol": symbol, "price": "232.80", "change": "-2.1", "volume": 10}
+            for symbol in ("AAPL", "MSFT")
+        ],
+        "errors": [],
+        "summary": {"requested": 2, "successful": 2, "failed": 0},
+    }
+
+
+async def test_price_quote_cached_strings_and_item_errors(
+    client: httpx.AsyncClient, service: AsyncMock
+) -> None:
+    service.get_price_quote.side_effect = None
+    service.get_price_quote.return_value = {
+        "quotes": [{"symbol": "AAPL", "price": "232.8", "change": None, "volume": None}],
+        "errors": [
+            {
+                "symbol": "BAD",
+                "code": "SYMBOL_NOT_FOUND",
+                "message": "Not found.",
+                "retryable": False,
+            }
+        ],
+        "summary": {"requested": 2, "successful": 1, "failed": 1},
+    }
+    response = await client.get("/api/v1/company/price-quote?symbols=AAPL,BAD")
+    assert response.status_code == 200
+    assert response.json()["quotes"] == [
+        {"symbol": "AAPL", "price": "232.8", "change": None, "volume": None}
+    ]
+    assert response.json()["errors"][0]["code"] == "SYMBOL_NOT_FOUND"
+
+
+async def test_price_quote_invalid_response(client: httpx.AsyncClient, service: AsyncMock) -> None:
+    service.get_price_quote.side_effect = None
+    service.get_price_quote.return_value = {
+        "quotes": [{"symbol": "AAPL", "price": "not-a-number", "change": None, "volume": 1}],
+        "errors": [],
+        "summary": {"requested": 1, "successful": 1, "failed": 0},
+    }
+    assert (await client.get("/api/v1/company/price-quote?symbols=AAPL")).status_code == 500
