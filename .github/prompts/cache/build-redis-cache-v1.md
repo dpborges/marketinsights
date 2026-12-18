@@ -19,24 +19,35 @@ Keys expire at an absolute time (`EXAT`), computed by each service's policy.
 
 **Market window:** 09:29 → that day's close, America/New_York, on NYSE trading days. 09:29 is one minute before the open, so overnight keys expire before the bell. Trading days, holidays and early closes (13:00 half-days) come from `exchange_calendars` (`XNYS`). Outside the window (after the close, weekends, holidays) a key is held until the next trading day's 09:29.
 
-| Service | Policy | Market window | After close, weekends, holidays |
-|---|---|---|---|
-| `CalculationService.get_stop_loss` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
-| `CalculationService.get_risk_reward` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
-| `CompanyService` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
-| `AnalystService` | `ScheduledPolicy((09:29, 12:00))` | Expires at 09:29 and 12:00 | Held until next trading day 09:29 |
-| `SectorSummaryService` / `SectorLeadershipService` | `FixedPolicy(10800)` | Expires 3 h after it's written | Expires 3 h after it's written |
+Clock-based policies (end of day, midday) use America/New_York time and ignore the market calendar.
+
+| Service (`POLICIES` key) | Route(s) | Policy | Market window | After close, weekends, holidays |
+|---|---|---|---|---|
+| `AnalystService` | `analyst/consensus`, `analyst/targets` | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
+| `CalculationService.get_stop_loss` | `calculation/stop-loss` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
+| `CalculationService.get_risk_reward` | `calculation/risk-reward` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
+| `CompanyService.get_profile` | `company/profile` | `RollingPolicy(300)` | Expires 300 s after it's written | Held until next trading day 09:29 |
+| `CompanyService.get_summary` | `company/summary` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
+| `CompanyService.get_price_quote` | `company/price-quote` | `RollingPolicy(30)` | Expires 30 s after it's written | Held until next trading day 09:29 |
+| `SectorSummaryService` | `sector/summary`, `sector/leadership` | `MiddayThenEndOfDayPolicy()` | Written before 12:00 → expires 12:00; else next 00:00 | Same rule |
+| `EarningsService.get_quarter_growth` | `earnings/quarter-growth` (reserved) | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
+| `EarningsService.get_annual_growth` | `earnings/annual-growth` (reserved) | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
+
+Sector summary is cached per ETF symbol (and SPY) + period + as-of date (`mi:sector_summary:v1:{SYMBOL}:{PERIOD}:{DATE}`); ranking runs on every request, so leadership reuses the same keys.
 
 Policies:
 - `RollingPolicy(ttl_seconds, jitter_seconds=5)`: in the window → `now + ttl`; outside → next trading day 09:29.
 - `ScheduledPolicy(times, jitter_seconds=30)`: the next listed time of day on a trading day, strictly after `now`. Keep jitter < 60 s so the 09:29 expiry still lands before the open.
-- `FixedPolicy(ttl_seconds)`: `now + ttl`, ignores the calendar.
+- `FixedPolicy(ttl_seconds)`: `now + ttl`, ignores the calendar (not in the registry today).
+- `EndOfDayPolicy(jitter_seconds=30)`: the next 00:00 America/New_York, every day; ignores the calendar.
+- `MiddayThenEndOfDayPolicy(midday=12:00, jitter_seconds=30)`: written before `midday` → `midday` today; otherwise the next 00:00.
 - Random jitter `0..jitter_seconds` is added to every expiry so keys cached overnight don't all expire at the same second.
 - Adding a service = one entry in `POLICIES` (`cache/policies.py`).
 
 Expected behavior on a trading day:
 - Stop-loss / Company: written 09:28:50 → expires 09:29. Written 09:29:30 → +90 s. Written 15:59:30 → ~16:01; the next read fetches closing values and holds them until the next trading day's 09:29. Written 16:05 → next trading day's 09:29 (skips weekends and holidays). Half-day, written 13:05 → next trading day's 09:29.
-- Analyst: written 09:28 → 09:29. Written 10:00 → 12:00. Written 12:30 → next trading day's 09:29.
+- Analyst: written any time → the next 00:00 (e.g. 10:00 Wednesday → Thursday 00:00).
+- Sector: written 08:00 or 10:30 → 12:00 the same day. Written 12:00 or 15:00 → the next 00:00.
 
 Status (v1 build): stop-loss, Company and Analyst are cached. Sector summary/leadership are not: their results rank sectors against each other and SPY, so they need their own design (e.g. cache per-symbol price history at the adapter level).
 

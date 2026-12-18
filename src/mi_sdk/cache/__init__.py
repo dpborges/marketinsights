@@ -5,12 +5,15 @@ from .helper import ResponseCache, dumps, make_key, run_cached
 from .policies import (
     POLICIES,
     PRE_OPEN,
+    EndOfDayPolicy,
     ExpiryPolicy,
     FixedPolicy,
+    MiddayThenEndOfDayPolicy,
     RollingPolicy,
     ScheduledPolicy,
     expiry_ts,
     in_market_window,
+    next_midnight,
     next_scheduled,
 )
 from .redis_cache import RedisCache
@@ -21,8 +24,10 @@ __all__ = [
     "POLICIES",
     "PRE_OPEN",
     "CacheSwitch",
+    "EndOfDayPolicy",
     "ExpiryPolicy",
     "FixedPolicy",
+    "MiddayThenEndOfDayPolicy",
     "RedisCache",
     "ResponseCache",
     "RollingPolicy",
@@ -33,6 +38,7 @@ __all__ = [
     "expiry_ts",
     "in_market_window",
     "make_key",
+    "next_midnight",
     "next_scheduled",
     "run_cached",
 ]

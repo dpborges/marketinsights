@@ -16,7 +16,9 @@ from mi_sdk.cache import (
     POLICIES,
     PRE_OPEN,
     CacheSwitch,
+    EndOfDayPolicy,
     FixedPolicy,
+    MiddayThenEndOfDayPolicy,
     RedisCache,
     ResponseCache,
     RollingPolicy,
@@ -111,6 +113,41 @@ def test_fixed_policy_ignores_calendar() -> None:
     assert policy.expires_at(ny(2026, 12, 19, 22, 0), WeekdayCalendar()) == ny(2026, 12, 20, 1, 0)
 
 
+@pytest.mark.parametrize(
+    "written,expected",
+    [
+        (ny(2026, 12, 16, 15, 0), ny(2026, 12, 17)),  # weekday afternoon
+        (ny(2026, 12, 16, 0, 0), ny(2026, 12, 17)),  # exactly midnight -> the next one
+        (ny(2026, 12, 18, 23, 59), ny(2026, 12, 19)),  # Friday night -> Saturday 00:00
+        (ny(2026, 12, 19, 10, 0), ny(2026, 12, 20)),  # weekends too: no calendar
+        (ny(2026, 3, 8, 1, 30), ny(2026, 3, 9)),  # DST starts 2026-03-08
+        (ny(2026, 11, 1, 1, 30), ny(2026, 11, 2)),  # DST ends 2026-11-01
+    ],
+)
+def test_end_of_day_policy(xnys: XNYSCalendar, written: datetime, expected: datetime) -> None:
+    expires = EndOfDayPolicy(jitter_seconds=0).expires_at(written, xnys)
+    assert expires == expected
+    assert expires.astimezone(MARKET_TZ).time() == time(0)
+
+
+@pytest.mark.parametrize(
+    "written,expected",
+    [
+        (ny(2026, 12, 16, 0, 1), ny(2026, 12, 16, 12, 0)),
+        (ny(2026, 12, 16, 8, 0), ny(2026, 12, 16, 12, 0)),
+        (ny(2026, 12, 16, 10, 30), ny(2026, 12, 16, 12, 0)),  # 10:00-12:00 -> noon
+        (ny(2026, 12, 16, 11, 59, 59), ny(2026, 12, 16, 12, 0)),
+        (ny(2026, 12, 16, 12, 0), ny(2026, 12, 17)),
+        (ny(2026, 12, 16, 15, 0), ny(2026, 12, 17)),
+        (ny(2026, 12, 19, 9, 0), ny(2026, 12, 19, 12, 0)),  # Saturday: same rule
+    ],
+)
+def test_midday_then_end_of_day_policy(
+    xnys: XNYSCalendar, written: datetime, expected: datetime
+) -> None:
+    assert MiddayThenEndOfDayPolicy(jitter_seconds=0).expires_at(written, xnys) == expected
+
+
 def test_outside_calendar_range_falls_back_to_weekdays(xnys: XNYSCalendar) -> None:
     assert xnys.is_trading_day(date(2035, 1, 2))
     assert not xnys.is_trading_day(date(2035, 1, 6))  # Saturday
@@ -127,12 +164,25 @@ def test_expiry_ts_adds_jitter_within_bounds(xnys: XNYSCalendar) -> None:
 
 def test_registry_has_every_service() -> None:
     assert set(POLICIES) == {
+        "AnalystService",
         "CalculationService.get_stop_loss",
         "CalculationService.get_risk_reward",
-        "CompanyService",
-        "AnalystService",
+        "CompanyService.get_profile",
+        "CompanyService.get_summary",
+        "CompanyService.get_price_quote",
         "SectorSummaryService",
+        "EarningsService.get_quarter_growth",
+        "EarningsService.get_annual_growth",
     }
+    assert POLICIES["AnalystService"] == EndOfDayPolicy()
+    assert POLICIES["CompanyService.get_profile"] == RollingPolicy(ttl_seconds=300)
+    assert POLICIES["CompanyService.get_summary"] == RollingPolicy(ttl_seconds=90)
+    assert POLICIES["CompanyService.get_price_quote"] == RollingPolicy(ttl_seconds=30)
+    assert POLICIES["CalculationService.get_stop_loss"] == RollingPolicy(ttl_seconds=90)
+    assert POLICIES["CalculationService.get_risk_reward"] == RollingPolicy(ttl_seconds=90)
+    assert POLICIES["SectorSummaryService"] == MiddayThenEndOfDayPolicy()
+    assert POLICIES["EarningsService.get_quarter_growth"] == EndOfDayPolicy()
+    assert POLICIES["EarningsService.get_annual_growth"] == EndOfDayPolicy()
 
 
 # ---------- keys and serialization ----------
@@ -327,6 +377,26 @@ async def test_company_price_quote_cached_per_symbol() -> None:
     assert make_key("company_summary", "v1", "AAPL") not in store.store
 
 
+async def test_company_methods_use_their_own_policies() -> None:
+    store = FakeCache()
+    adapter = AsyncMock(spec=CompanyAdapter)
+    service = CompanyService(adapter, cache=response_cache(store))
+    service._profile = AsyncMock(side_effect=lambda symbol: {"symbol": symbol})
+    service._summary = AsyncMock(side_effect=lambda symbol: {"symbol": symbol})
+    adapter.get_price_quote.side_effect = lambda symbol: [
+        {"symbol": symbol, "price": 1, "change": 0, "volume": 1}
+    ]
+
+    await service.get_profile("AAPL")
+    await service.get_summary("AAPL")
+    await service.get_price_quote("AAPL")
+    # Written 10:00 Wednesday (in the market window): rolling TTLs 300 / 90 / 30 s.
+    base = int(NOW.timestamp())
+    assert store.expiry[make_key("company_profile", "v1", "AAPL")] == base + 300
+    assert store.expiry[make_key("company_summary", "v1", "AAPL")] == base + 90
+    assert store.expiry[make_key("company_price_quote", "v1", "AAPL")] == base + 30
+
+
 async def test_analyst_consensus_cached_and_errors_not_cached() -> None:
     adapter = AsyncMock(spec=AnalystAdapter)
     counts = {"strongBuy": 2, "buy": 58, "hold": 16, "sell": 3, "strongSell": 0}
@@ -346,6 +416,6 @@ async def test_analyst_consensus_cached_and_errors_not_cached() -> None:
     assert second["consensus"] == first["consensus"]
     assert first["errors"][0]["symbol"] == "BAD"
     assert set(store.store) == {make_key("analyst_consensus", "v1", "NVDA")}
-    # Analyst policy: written 10:00 -> expires 12:00.
-    noon = int(ny(2026, 12, 16, 12, 0).timestamp())
-    assert store.expiry[make_key("analyst_consensus", "v1", "NVDA")] == noon
+    # Analyst policy: end of day -> written 10:00 Wednesday, expires Thursday 00:00.
+    midnight = int(ny(2026, 12, 17).timestamp())
+    assert store.expiry[make_key("analyst_consensus", "v1", "NVDA")] == midnight

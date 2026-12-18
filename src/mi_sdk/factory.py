@@ -36,7 +36,7 @@ class ServiceFactory:
         """Create sector summary service with configured adapter."""
 
         adapter = self._build_adapter()
-        return SectorSummaryService(adapter=adapter)
+        return SectorSummaryService(adapter=adapter, cache=self.response_cache)
 
     def create_sector_leadership_service(self) -> SectorLeadershipService:
         """Create leadership service using the configured sector summary service."""

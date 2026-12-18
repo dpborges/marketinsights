@@ -3,7 +3,8 @@
 Market window: 09:29 to the day's close (America/New_York) on NYSE trading
 days. 09:29 is one minute before the open, so keys held overnight expire
 before the bell. Outside the window, calendar-aware policies hold keys until
-the next trading day's 09:29.
+the next trading day's 09:29. End-of-day policies expire at the next midnight
+(America/New_York) every day, without consulting the market calendar.
 """
 
 import random
@@ -85,13 +86,48 @@ class FixedPolicy:
         return now_in_market_tz(now) + timedelta(seconds=self.ttl_seconds)
 
 
+def next_midnight(now: datetime) -> datetime:
+    """The next 00:00 in market time strictly after `now` (DST-safe)."""
+    local = now_in_market_tz(now)
+    return datetime.combine(local.date() + timedelta(days=1), time(0), MARKET_TZ)
+
+
+@dataclass(frozen=True)
+class EndOfDayPolicy:
+    """Expire at the next midnight (market time), every day."""
+
+    jitter_seconds: int = 30
+
+    def expires_at(self, now: datetime, calendar: MarketCalendar) -> datetime:
+        return next_midnight(now)
+
+
+@dataclass(frozen=True)
+class MiddayThenEndOfDayPolicy:
+    """Written before `midday`: expire at `midday` today; otherwise at midnight."""
+
+    midday: time = time(12, 0)
+    jitter_seconds: int = 30
+
+    def expires_at(self, now: datetime, calendar: MarketCalendar) -> datetime:
+        local = now_in_market_tz(now)
+        if local.time() < self.midday:
+            return datetime.combine(local.date(), self.midday, MARKET_TZ)
+        return next_midnight(now)
+
+
 POLICIES: dict[str, ExpiryPolicy] = {
+    "AnalystService": EndOfDayPolicy(),
     "CalculationService.get_stop_loss": RollingPolicy(ttl_seconds=90),
-    # Same policy as CompanyService (get_price_quote), whose price it uses.
     "CalculationService.get_risk_reward": RollingPolicy(ttl_seconds=90),
-    "CompanyService": RollingPolicy(ttl_seconds=90),
-    "AnalystService": ScheduledPolicy(times=(PRE_OPEN, time(12, 0))),
-    "SectorSummaryService": FixedPolicy(ttl_seconds=3 * 60 * 60),
+    "CompanyService.get_profile": RollingPolicy(ttl_seconds=300),
+    "CompanyService.get_summary": RollingPolicy(ttl_seconds=90),
+    "CompanyService.get_price_quote": RollingPolicy(ttl_seconds=30),
+    # Sector summary and leadership (leadership is built from the summary).
+    "SectorSummaryService": MiddayThenEndOfDayPolicy(),
+    # Reserved for the earnings services, not built yet.
+    "EarningsService.get_quarter_growth": EndOfDayPolicy(),
+    "EarningsService.get_annual_growth": EndOfDayPolicy(),
 }
 
 

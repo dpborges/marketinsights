@@ -91,10 +91,14 @@ async def test_leadership_returns_requested_count(
         assert sector["interpretation"]["status"] == "strong_established_leader"
         assert sector["interpretation"]["supportsEntry"] is True
         assert sector["interpretation"]["reason"]
+    # Prices are fetched (and cached) per symbol and period: 11 sectors + SPY each.
+    per_period = len(DEFAULT_SECTOR_SYMBOLS) + 1
     assert [
         call.kwargs["lookback_periods"] for call in adapter.get_historical_prices.await_args_list
-    ] == [10, 21, 63]
-    assert adapter.get_historical_prices.await_count == 3
+    ] == [10] * per_period + [21] * per_period + [63] * per_period
+    assert [
+        call.args[0] for call in adapter.get_historical_prices.await_args_list[:per_period]
+    ] == [[symbol] for symbol in [*DEFAULT_SECTOR_SYMBOLS, "SPY"]]
 
 
 async def test_leadership_defaults_to_five(client: httpx.AsyncClient) -> None:
@@ -130,12 +134,16 @@ async def test_leadership_preserves_partial_errors(
     client: httpx.AsyncClient, adapter: Mock
 ) -> None:
     error = {"symbol": "XLY", "code": "MISSING_PRICE", "message": "Price unavailable"}
-    adapter.get_historical_prices.return_value["errors"] = [error]
-    # An observation missing in the second period still leaves the first period
-    # present for the summary service's sorting step.
+    # An observation missing in the second period (21 days) still leaves the first
+    # period present for the summary service's sorting step.
     normal = adapter.get_historical_prices.return_value
-    partial = {"prices": [p for p in normal["prices"] if p["symbol"] != "XLY"], "errors": [error]}
-    adapter.get_historical_prices.side_effect = [normal, partial, normal]
+
+    async def prices(symbols: list[str], as_of_date: str, lookback_periods: int) -> dict:
+        if symbols == ["XLY"] and lookback_periods == 21:
+            return {"prices": [], "errors": [error]}
+        return normal
+
+    adapter.get_historical_prices.side_effect = prices
     response = await client.get("/api/v1/sector/leadership?top_n=3")
     assert response.status_code == 200
     payload = response.json()

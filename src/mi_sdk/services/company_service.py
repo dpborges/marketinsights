@@ -115,11 +115,15 @@ class CompanyService:
 
     async def get_profile(self, symbols: str | list[str] | None = None) -> dict[str, Any]:
         """Return full profiles, per-symbol errors, and counts for the entire batch."""
-        return await self._cached_batch("company_profile", symbols, self._profile)
+        return await self._cached_batch(
+            "company_profile", symbols, self._profile, policy_key="CompanyService.get_profile"
+        )
 
     async def get_summary(self, symbols: str | list[str] | None = None) -> dict[str, Any]:
         """Return symbol, name, price, sector, and industry with batch diagnostics."""
-        return await self._cached_batch("company_summary", symbols, self._summary)
+        return await self._cached_batch(
+            "company_summary", symbols, self._summary, policy_key="CompanyService.get_summary"
+        )
 
     async def get_price_quote(self, symbols: str | list[str] | None = None) -> dict[str, Any]:
         """Return symbol, price, change, and volume per symbol with batch diagnostics.
@@ -127,7 +131,11 @@ class CompanyService:
         price and change are Decimal; volume is an int. Results are keyed "quotes".
         """
         result = await self._cached_batch(
-            "company_price_quote", symbols, self._price_quote, result_key="quotes"
+            "company_price_quote",
+            symbols,
+            self._price_quote,
+            result_key="quotes",
+            policy_key="CompanyService.get_price_quote",
         )
         # Cache hits store Decimals as strings; restore them so callers always get Decimal.
         for item in result["quotes"]:
@@ -141,13 +149,15 @@ class CompanyService:
         symbols: str | list[str] | None,
         fetch: Callable[[str], Awaitable[dict[str, Any]]],
         result_key: str = "companies",
+        *,
+        policy_key: str,
     ) -> dict[str, Any]:
         if self._cache is None:
             return await collect_batch(symbols, fetch, result_key)
         requested = normalize_symbols(symbols)
         return await run_cached(
             self._cache,
-            POLICIES["CompanyService"],
+            POLICIES[policy_key],
             requested,
             lambda symbol: make_key(namespace, "v1", symbol),
             fetch,

@@ -13,6 +13,10 @@ Service parameters:
 
 If no parameters are provided, the service returns a summary for all SPDR ETFs for
 the 2-week period, sorted by relative strength in descending order.
+
+Caching: prices are cached per ETF symbol (and SPY) + period + as-of date, so
+ranking still runs on every request against the symbols it asks for. Policy:
+`POLICIES["SectorSummaryService"]` (noon before 12:00, else midnight).
 """
 
 from __future__ import annotations
@@ -22,8 +26,12 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+from ..cache.helper import Fetch, ResponseCache, make_key, run_cached
+from ..cache.policies import POLICIES
 from ..domain.exceptions import DataValidationError
 from ..interfaces.adapters import HistoricalPricingAdapter
+
+BENCHMARK_SYMBOL = "SPY"
 
 DEFAULT_SECTOR_SYMBOLS = [
     "XLB",
@@ -105,11 +113,58 @@ SUPPORTED_SORT_FIELDS = ("performance", "relative_strength")
 SUPPORTED_SORT_DIRECTIONS = ("asc", "desc")
 
 
+class _SymbolPriceError(Exception):
+    """A symbol the provider could not price; carries its error rows (never cached)."""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        super().__init__("symbol not priced")
+        self.errors = errors
+
+
 class SectorSummaryService:
     """Build sector performance summaries from historical price data."""
 
-    def __init__(self, adapter: HistoricalPricingAdapter) -> None:
+    def __init__(
+        self, adapter: HistoricalPricingAdapter, cache: ResponseCache | None = None
+    ) -> None:
         self.adapter = adapter
+        self._cache = cache
+
+    async def _get_period_prices(
+        self, symbols: Sequence[str], as_of_date: str, period_code: str, trading_days: int
+    ) -> dict[str, Any]:
+        """Prices for `symbols` in one period, as `{"prices": [...], "errors": [...]}`.
+
+        Fetched (and cached) one symbol at a time, in order, like the adapter's own loop.
+        """
+
+        async def fetch(symbol: str) -> dict[str, Any]:
+            response = await self.adapter.get_historical_prices(
+                [symbol], as_of_date=as_of_date, lookback_periods=trading_days
+            )
+            for item in response.get("prices", []):
+                if item.get("symbol") == symbol:
+                    return dict(item)
+            raise _SymbolPriceError(list(response.get("errors", [])))
+
+        async def collect(cached_fetch: Fetch) -> dict[str, Any]:
+            prices: list[dict[str, Any]] = []
+            errors: list[dict[str, Any]] = []
+            for symbol in symbols:
+                try:
+                    prices.append(await cached_fetch(symbol))
+                except _SymbolPriceError as exc:
+                    errors.extend(exc.errors)
+            return {"prices": prices, "errors": errors}
+
+        return await run_cached(
+            self._cache,
+            POLICIES["SectorSummaryService"],
+            symbols,
+            lambda symbol: make_key("sector_summary", "v1", symbol, period_code, as_of_date),
+            fetch,
+            collect,
+        )
 
     async def build_sector_summary(
         self,
@@ -135,10 +190,11 @@ class SectorSummaryService:
 
         for period_code in requested_periods:
             period_config = SUPPORTED_PERIODS[period_code]
-            response = await self.adapter.get_historical_prices(
-                [*requested_symbols, "SPY"],
-                as_of_date=as_of_date,
-                lookback_periods=period_config["tradingDays"],
+            response = await self._get_period_prices(
+                [*requested_symbols, BENCHMARK_SYMBOL],
+                as_of_date,
+                period_code,
+                period_config["tradingDays"],
             )
 
             prices = {price_item["symbol"]: price_item for price_item in response.get("prices", [])}
@@ -235,6 +291,10 @@ class SectorSummaryService:
         sectors_payload: list[dict[str, Any]] = []
         for symbol in requested_symbols:
             sector_period_summary = sector_periods[symbol]
+            if not sector_period_summary:
+                # No price in any requested period: the symbol is reported in
+                # `errors` only, never as an empty sector entry.
+                continue
             metadata = SECTOR_METADATA[symbol]
             if len(requested_periods) == 1:
                 first_summary = sector_period_summary[0]
@@ -276,7 +336,7 @@ class SectorSummaryService:
         if len(requested_periods) == 1:
             return {
                 "provider": "FMP",
-                "status": "SUCCESS" if not errors else "PARTIAL_SUCCESS",
+                "status": self._status(sectors_payload, errors),
                 "asOfDate": as_of_date,
                 "period": {
                     "periodCode": requested_periods[0],
@@ -308,26 +368,32 @@ class SectorSummaryService:
                     ),
                 },
                 "requestedSectorCount": len(requested_symbols),
-                "successfulSectorCount": len(requested_symbols),
-                "failedSectorCount": len(errors),
+                "successfulSectorCount": len(sectors_payload),
+                "failedSectorCount": len(requested_symbols) - len(sectors_payload),
                 "sectors": sectors_payload,
                 "errors": errors,
             }
 
         return {
             "provider": "FMP",
-            "status": "SUCCESS" if not errors else "PARTIAL_SUCCESS",
+            "status": self._status(sectors_payload, errors),
             "asOfDate": as_of_date,
             "benchmark": {
                 "symbol": "SPY",
                 "periods": benchmark_periods,
             },
             "requestedSectorCount": len(requested_symbols),
-            "successfulSectorCount": len(requested_symbols),
-            "failedSectorCount": len(errors),
+            "successfulSectorCount": len(sectors_payload),
+            "failedSectorCount": len(requested_symbols) - len(sectors_payload),
             "sectors": sectors_payload,
             "errors": errors,
         }
+
+    @staticmethod
+    def _status(sectors: list[dict[str, Any]], errors: list[dict[str, Any]]) -> str:
+        if not sectors:
+            return "FAILED"
+        return "PARTIAL_SUCCESS" if errors else "SUCCESS"
 
     def _sort_value(self, sector: dict[str, Any], sort_by: str) -> float:
         """Return the selected metric, using the first period for multi-period output."""
