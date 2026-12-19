@@ -52,3 +52,13 @@ class CompanyAdapter(Protocol):
     async def get_historical_pricing(self, symbol: str, from_date: str, to_date: str) -> Any:
         """Return daily price records as an array or a data-wrapped array."""
         ...
+
+
+class EarningsAdapter(Protocol):
+    """Async earnings boundary returning income-statement growth rows, newest first."""
+
+    async def get_quarterly_earnings(
+        self, symbol: str, period: str = "quarter", limit: int = 8
+    ) -> Any:
+        """Return an array of growth rows (symbol, date, fiscalYear, period, growth*), or []."""
+        ...

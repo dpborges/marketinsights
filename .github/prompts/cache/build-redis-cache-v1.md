@@ -30,8 +30,8 @@ Clock-based policies (end of day, midday) use America/New_York time and ignore t
 | `CompanyService.get_summary` | `company/summary` | `RollingPolicy(90)` | Expires 90 s after it's written | Held until next trading day 09:29 |
 | `CompanyService.get_price_quote` | `company/price-quote` | `RollingPolicy(30)` | Expires 30 s after it's written | Held until next trading day 09:29 |
 | `SectorSummaryService` | `sector/summary`, `sector/leadership` | `MiddayThenEndOfDayPolicy()` | Written before 12:00 → expires 12:00; else next 00:00 | Same rule |
-| `EarningsService.get_quarter_growth` | `earnings/quarter-growth` (reserved) | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
-| `EarningsService.get_annual_growth` | `earnings/annual-growth` (reserved) | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
+| `EarningsService.get_quarterly_earnings_growth` | `earnings/quarterly` | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
+| `EarningsService.get_yoy_growth_score` | `earnings/yoy-growth-score` | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
 
 Sector summary is cached per ETF symbol (and SPY) + period + as-of date (`mi:sector_summary:v1:{SYMBOL}:{PERIOD}:{DATE}`); ranking runs on every request, so leadership reuses the same keys.
 

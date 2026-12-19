@@ -125,9 +125,8 @@ POLICIES: dict[str, ExpiryPolicy] = {
     "CompanyService.get_price_quote": RollingPolicy(ttl_seconds=30),
     # Sector summary and leadership (leadership is built from the summary).
     "SectorSummaryService": MiddayThenEndOfDayPolicy(),
-    # Reserved for the earnings services, not built yet.
-    "EarningsService.get_quarter_growth": EndOfDayPolicy(),
-    "EarningsService.get_annual_growth": EndOfDayPolicy(),
+    "EarningsService.get_quarterly_earnings_growth": EndOfDayPolicy(),
+    "EarningsService.get_yoy_growth_score": EndOfDayPolicy(),
 }
 
 

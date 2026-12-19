@@ -21,9 +21,10 @@ Spec: `.github/prompts/cache/build-redis-cache-v1.md`. Applies to every service 
   | `company/summary` | `CompanyService.get_summary` | `RollingPolicy(90)` |
   | `company/price-quote` | `CompanyService.get_price_quote` | `RollingPolicy(30)` |
   | `sector/summary`, `sector/leadership` | `SectorSummaryService` | `MiddayThenEndOfDayPolicy`: before 12:00 → 12:00, else next 00:00 |
-  | `earnings/quarter-growth`, `earnings/annual-growth` | `EarningsService.get_quarter_growth` / `get_annual_growth` | `EndOfDayPolicy` (reserved; services not built yet) |
+  | `earnings/quarterly` | `EarningsService.get_quarterly_earnings_growth` | `EndOfDayPolicy`: next 00:00 |
+  | `earnings/yoy-growth-score` | `EarningsService.get_yoy_growth_score` | `EndOfDayPolicy`: next 00:00 |
 - Fail open: Redis down, slow or switched off → compute live. A cache problem must never fail a request.
 - Caching lives in the SDK: services take `cache: ResponseCache | None` (store + calendar + clock) from `ServiceFactory(settings, response_cache=...)`; `None` = no caching (CLI default). The store is the `Cache` Protocol (`interfaces/cache.py`), implemented by `RedisCache`. No Redis calls in routers.
-- Cached today: stop-loss, risk-reward, `CompanyService.get_profile`/`get_summary`/`get_price_quote`, `AnalystService.get_consensus`/`get_targets`, and sector summary/leadership. Sector caches raw prices per ETF symbol (and SPY) + period + as-of date (`mi:sector_summary:v1:{SYMBOL}:{PERIOD}:{DATE}`); ranking runs per request, and leadership reuses the summary's keys.
+- Cached today: stop-loss, risk-reward, `CompanyService.get_profile`/`get_summary`/`get_price_quote`, `AnalystService.get_consensus`/`get_targets`, `EarningsService` (raw provider rows per symbol + period + provider limit; field selection and scoring run per request), and sector summary/leadership. Sector caches raw prices per ETF symbol (and SPY) + period + as-of date (`mi:sector_summary:v1:{SYMBOL}:{PERIOD}:{DATE}`); ranking runs per request, and leadership reuses the summary's keys.
 - The on/off switch is in-memory, per process (`CacheSwitch`), toggled via `PUT /admin/cache` with `X-Admin-Key`.
 - New cached service: SDK tests for hit / partial hit / error-not-cached / switch-off / Redis-failure (see `tests/sdk/test_cache.py`). Live round trip: `uv run pytest -m live`.

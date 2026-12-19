@@ -29,10 +29,11 @@ from mi_sdk.cache import (
     expiry_ts,
     make_key,
 )
-from mi_sdk.interfaces.adapters import AnalystAdapter, CompanyAdapter
+from mi_sdk.interfaces.adapters import AnalystAdapter, CompanyAdapter, EarningsAdapter
 from mi_sdk.services import AnalystService
 from mi_sdk.services.batch_result_handler import collect_batch
 from mi_sdk.services.company_service import CompanyService
+from mi_sdk.services.earnings_service import EarningsService
 from mi_sdk.services.exceptions import MarketDataError
 
 ROLLING = RollingPolicy(ttl_seconds=90, jitter_seconds=0)
@@ -171,8 +172,8 @@ def test_registry_has_every_service() -> None:
         "CompanyService.get_summary",
         "CompanyService.get_price_quote",
         "SectorSummaryService",
-        "EarningsService.get_quarter_growth",
-        "EarningsService.get_annual_growth",
+        "EarningsService.get_quarterly_earnings_growth",
+        "EarningsService.get_yoy_growth_score",
     }
     assert POLICIES["AnalystService"] == EndOfDayPolicy()
     assert POLICIES["CompanyService.get_profile"] == RollingPolicy(ttl_seconds=300)
@@ -181,8 +182,8 @@ def test_registry_has_every_service() -> None:
     assert POLICIES["CalculationService.get_stop_loss"] == RollingPolicy(ttl_seconds=90)
     assert POLICIES["CalculationService.get_risk_reward"] == RollingPolicy(ttl_seconds=90)
     assert POLICIES["SectorSummaryService"] == MiddayThenEndOfDayPolicy()
-    assert POLICIES["EarningsService.get_quarter_growth"] == EndOfDayPolicy()
-    assert POLICIES["EarningsService.get_annual_growth"] == EndOfDayPolicy()
+    assert POLICIES["EarningsService.get_quarterly_earnings_growth"] == EndOfDayPolicy()
+    assert POLICIES["EarningsService.get_yoy_growth_score"] == EndOfDayPolicy()
 
 
 # ---------- keys and serialization ----------
@@ -419,3 +420,36 @@ async def test_analyst_consensus_cached_and_errors_not_cached() -> None:
     # Analyst policy: end of day -> written 10:00 Wednesday, expires Thursday 00:00.
     midnight = int(ny(2026, 12, 17).timestamp())
     assert store.expiry[make_key("analyst_consensus", "v1", "NVDA")] == midnight
+
+
+async def test_earnings_rows_cached_per_symbol_and_errors_not_cached() -> None:
+    store = FakeCache()
+    adapter = AsyncMock(spec=EarningsAdapter)
+
+    async def rows(symbol: str, period: str, limit: int) -> list[dict[str, Any]]:
+        if symbol == "BAD":
+            return []
+        return [
+            {"symbol": symbol, "date": f"2026-{12 - i:02d}-30", "growthRevenue": 0.02}
+            for i in range(limit)
+        ]
+
+    adapter.get_quarterly_earnings.side_effect = rows
+    service = EarningsService(adapter, cache=response_cache(store))
+
+    first = await service.get_yoy_growth_score(["IBM", "BAD"])
+    again = await service.get_yoy_growth_score("IBM")
+    assert adapter.get_quarterly_earnings.await_count == 2  # IBM once, BAD once
+    assert first["errors"][0]["symbol"] == "BAD"
+    assert again["earningsGrowth"] == first["earningsGrowth"]
+    key = make_key("earnings_yoy_score", "v1", "IBM", "quarter", "8")
+    assert set(store.store) == {key}
+    # End-of-day policy: written 10:00 Wednesday -> Thursday 00:00.
+    assert store.expiry[key] == int(ny(2026, 12, 17).timestamp())
+
+    # A different limit is a different provider request, so a different key.
+    await service.get_yoy_growth_score("IBM", limit=12)
+    assert make_key("earnings_yoy_score", "v1", "IBM", "quarter", "12") in store.store
+    await service.get_quarterly_earnings_growth("IBM")
+    assert make_key("earnings_quarterly", "v1", "IBM", "quarter", "4") in store.store
+    assert adapter.get_quarterly_earnings.await_count == 4

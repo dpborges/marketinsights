@@ -9,10 +9,12 @@ from .providers.common.exceptions import ProviderError
 from .providers.fmp.fmp_adapter import FMPAdapter
 from .providers.fmp.fmp_analyst import FMPAnalystAdapter
 from .providers.fmp.fmp_company import FMPCompanyAdapter
+from .providers.fmp.fmp_earnings import FMPEarningsAdapter
 from .services.analyst_service import AnalystService
 from .services.batch_result_handler import translate_provider_error
 from .services.calculation_service import CalculationService
 from .services.company_service import CompanyService
+from .services.earnings_service import EarningsService
 from .services.exceptions import MarketDataError
 from .services.sector_leadership_service import SectorLeadershipService
 from .services.sector_performance_service import SectorPerformanceServiceImpl
@@ -70,6 +72,23 @@ class ServiceFactory:
         except ProviderError as exc:
             raise translate_provider_error(exc) from exc
         return CompanyService(adapter, cache=self.response_cache)
+
+    def create_earnings_service(self) -> EarningsService:
+        """Create the earnings service using configured credentials and request timeout."""
+        if self.settings.provider.lower() != "fmp":
+            raise MarketDataError(
+                "Unsupported earnings provider.",
+                "CONFIGURATION_ERROR",
+                retryable=False,
+            )
+        try:
+            adapter = FMPEarningsAdapter(
+                api_key=self.settings.providers.fmp_api_key or "",
+                timeout=self.settings.providers.request_timeout,
+            )
+        except ProviderError as exc:
+            raise translate_provider_error(exc) from exc
+        return EarningsService(adapter, cache=self.response_cache)
 
     def create_calculation_service(
         self,
