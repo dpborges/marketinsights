@@ -36,6 +36,11 @@ FieldsQuery = Annotated[
     ),
 ]
 
+EstimatesLimitQuery = Annotated[
+    str,
+    Query(description=f"Reported quarters to return, 1 to {MAX_LIMIT}.", examples=["2"]),
+]
+
 
 def parse_limit(value: str, minimum: int = 1) -> int:
     text = value.strip()

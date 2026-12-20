@@ -70,7 +70,36 @@ def service() -> AsyncMock:
         ],
         key="earningsGrowth",
     )
+    source.get_actual_vs_estimates.side_effect = lambda symbols, period, limit: batch(
+        [
+            {
+                "symbol": symbol,
+                "period": period,
+                "limit": limit,
+                "quarters": [ESTIMATE_QUARTER] * limit,
+            }
+            for symbol in symbols
+        ],
+        key="actualVsEstimates",
+    )
     return source
+
+
+ESTIMATE_QUARTER = {
+    "date": "2026-11-19",
+    "epsActual": Decimal("1.30"),
+    "epsEstimated": Decimal("1.25"),
+    "epsDiff": Decimal("0.05"),
+    "epsSurprise": Decimal("0.0400"),
+    "epsStatus": "beat",
+    "revenueActual": Decimal("57006000000"),
+    "revenueEstimated": Decimal("54920000000"),
+    "revenueDiff": Decimal("2086000000"),
+    "revenueSurprise": Decimal("0.0380"),
+    "revenueStatus": "beat",
+    "overallStatus": "doubleBeat",
+    "lastUpdated": "2026-11-20",
+}
 
 
 @pytest.fixture
@@ -240,3 +269,83 @@ async def test_routes_in_openapi(client: httpx.AsyncClient) -> None:
         if p["name"] == "fields"
     )
     assert fields == "headline"
+
+
+# ---------- /earnings/actual-vs-estimates ----------
+ACTUAL_VS_ESTIMATES = "/api/v1/earnings/actual-vs-estimates"
+
+
+async def test_actual_vs_estimates_defaults(client: httpx.AsyncClient, service: AsyncMock) -> None:
+    response = await client.get(ACTUAL_VS_ESTIMATES, params={"symbols": "nvda,IBM"})
+    assert response.status_code == 200
+    service.get_actual_vs_estimates.assert_awaited_once_with(
+        ["NVDA", "IBM"], period="quarter", limit=4
+    )
+    payload = response.json()
+    assert list(payload) == ["actualVsEstimates", "errors", "summary"]
+    block = payload["actualVsEstimates"][0]
+    assert (block["symbol"], block["period"], block["limit"]) == ("NVDA", "quarter", 4)
+    assert len(block["quarters"]) == 4
+    # Decimals are JSON strings; keys are camelCase.
+    assert block["quarters"][0] == {
+        **ESTIMATE_QUARTER,
+        "epsActual": "1.30",
+        "epsEstimated": "1.25",
+        "epsDiff": "0.05",
+        "epsSurprise": "0.0400",
+        "revenueActual": "57006000000",
+        "revenueEstimated": "54920000000",
+        "revenueDiff": "2086000000",
+        "revenueSurprise": "0.0380",
+    }
+
+
+async def test_actual_vs_estimates_limit_and_ignores_period(
+    client: httpx.AsyncClient, service: AsyncMock
+) -> None:
+    response = await client.get(
+        ACTUAL_VS_ESTIMATES,
+        params={"symbols": "NVDA,IBM", "period": "upcoming", "limit": "2"},
+    )
+    assert response.status_code == 200
+    # period is not an API parameter: ignored, always quarter.
+    service.get_actual_vs_estimates.assert_awaited_once_with(
+        ["NVDA", "IBM"], period="quarter", limit=2
+    )
+    assert len(response.json()["actualVsEstimates"][0]["quarters"]) == 2
+
+
+@pytest.mark.parametrize("limit", ["0", "41", "two", ""])
+async def test_actual_vs_estimates_invalid_limit(
+    client: httpx.AsyncClient, service: AsyncMock, limit: str
+) -> None:
+    response = await client.get(ACTUAL_VS_ESTIMATES, params={"symbols": "NVDA", "limit": limit})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_QUERY_PARAMETER"
+    assert response.json()["error"]["parameter"] == "limit"
+    service.get_actual_vs_estimates.assert_not_awaited()
+
+
+async def test_old_estimates_route_is_gone(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/earnings/estimates", params={"symbols": "NVDA"})
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("code", "status"), [("PROVIDER_UNAVAILABLE", 503), ("PROVIDER_TIMEOUT", 504)]
+)
+async def test_actual_vs_estimates_operation_errors(
+    client: httpx.AsyncClient, service: AsyncMock, code: str, status: int
+) -> None:
+    service.get_actual_vs_estimates.side_effect = MarketDataError("down", code, retryable=True)
+    response = await client.get(ACTUAL_VS_ESTIMATES, params={"symbols": "NVDA"})
+    assert response.status_code == status
+
+
+async def test_actual_vs_estimates_openapi_params(client: httpx.AsyncClient) -> None:
+    spec = (await client.get("/openapi.json")).json()
+    params = spec["paths"][ACTUAL_VS_ESTIMATES]["get"]["parameters"]
+    assert {p["name"]: p["schema"].get("default") for p in params} == {
+        "symbols": None,
+        "limit": "4",
+    }

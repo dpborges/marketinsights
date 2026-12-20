@@ -7,15 +7,18 @@ get_quarterly_earnings_growth(symbols, period="quarter", limit=4, fields="headli
 get_yoy_growth_score(symbols, period="quarter", limit=8, fields="yoy-growth-score")
     -> per symbol {symbol, date, yoyGrowthScore, yoyGrowthScoreValue,
     revenueTrend, limit}, scored on exactly `limit` quarters (8 to 40).
+get_actual_vs_estimates(symbols, period="quarter", limit=4)
+    -> per symbol {symbol, period, limit, quarters}: the last `limit` reported
+    quarters (1-40) of actual vs. estimated EPS and revenue, with diffs,
+    surprises and beat/miss statuses.
 field_groups() -> the anchor fields and every named field group (no I/O).
 
-Both data methods accept 1-10 symbols (fetched concurrently) and return
-{"earnings" | "earningsGrowth": [...], "errors": [...], "summary": {...}}:
-"earnings" for the quarterly method, "earningsGrowth" for the score.
+The data methods accept 1-10 symbols (fetched concurrently) and return
+{"earnings" | "earningsGrowth" | "actualVsEstimates": [...], "errors": [...], "summary": {...}}.
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -23,6 +26,7 @@ from ..cache.helper import ResponseCache, make_key, run_cached
 from ..cache.policies import POLICIES
 from ..interfaces.adapters import EarningsAdapter
 from .batch_result_handler import collect_batch, normalize_symbols
+from .earnings_estimates import estimate_record, is_reported
 from .earnings_growth_score import score_growth
 from .exceptions import MarketDataError
 
@@ -34,6 +38,9 @@ MAX_LIMIT = 40
 # The score needs 4 quarters for a YoY rate plus more to judge revenue acceleration.
 MIN_SCORE_LIMIT = 8
 RATIO_PLACES = Decimal("0.0001")
+DEFAULT_ESTIMATE_LIMIT = 4
+# Room for MAX_LIMIT reported quarters plus the scheduled (unreported) rows FMP lists first.
+PROVIDER_ESTIMATE_LIMIT = 50
 
 GROWTH_FIELD_GROUPS: dict[str, tuple[str, ...]] = {
     "headline": (
@@ -128,7 +135,7 @@ def _parse_fields(fields: Any) -> tuple[str, ...]:
 
 
 class EarningsService:
-    """Quarterly earnings growth by field group, and a YoY growth score."""
+    """Quarterly earnings growth, a YoY growth score, and actuals vs. estimates."""
 
     def __init__(self, adapter: EarningsAdapter, cache: ResponseCache | None = None) -> None:
         self.adapter = adapter
@@ -211,6 +218,47 @@ class EarningsService:
         del result["earnings"]
         return {"earningsGrowth": scores, **result}
 
+    async def get_actual_vs_estimates(
+        self,
+        symbols: str | list[str] | None = None,
+        period: str = "quarter",
+        limit: int = DEFAULT_ESTIMATE_LIMIT,
+    ) -> dict[str, Any]:
+        """Actual vs. estimated EPS and revenue for the newest `limit` reported quarters.
+
+        period is quarter only; limit is 1 to 40 (default 4). Scheduled reports
+        that have no actuals yet are skipped.
+        """
+        period = _parse_period(period, PERIODS)
+        limit = _parse_limit(limit)
+        requested = normalize_symbols(symbols)
+
+        async def fetch_rows(symbol: str) -> dict[str, Any]:
+            payload = await self.adapter.get_earnings_reports(symbol, PROVIDER_ESTIMATE_LIMIT)
+            return {"symbol": symbol, "rows": self._valid_rows(symbol, payload)}
+
+        def build(fetch: Callable[[str], Awaitable[dict[str, Any]]]) -> Any:
+            async def select(symbol: str) -> dict[str, Any]:
+                rows = (await fetch(symbol))["rows"]
+                reported = [row for row in rows if is_reported(row)][:limit]
+                return {
+                    "symbol": symbol,
+                    "period": period,
+                    "limit": limit,
+                    "quarters": [estimate_record(row) for row in reported],
+                }
+
+            return collect_batch(requested, select, "actualVsEstimates")
+
+        return await run_cached(
+            self._cache,
+            POLICIES["EarningsService.get_actual_vs_estimates"],
+            requested,
+            lambda symbol: make_key("earnings_actual_vs_estimates", "v1", symbol),
+            fetch_rows,
+            build,
+        )
+
     async def _cached_rows(
         self,
         namespace: str,
@@ -236,6 +284,11 @@ class EarningsService:
 
     async def _rows(self, symbol: str, period: str, limit: int) -> list[dict[str, Any]]:
         payload = await self.adapter.get_quarterly_earnings(symbol, period, limit)
+        return self._valid_rows(symbol, payload)
+
+    @staticmethod
+    def _valid_rows(symbol: str, payload: Any) -> list[dict[str, Any]]:
+        """Provider rows newest first; empty → SYMBOL_NOT_FOUND, malformed → PROVIDER_ERROR."""
         if isinstance(payload, list) and not payload:
             raise MarketDataError(
                 f"No earnings data found for {symbol}.", "SYMBOL_NOT_FOUND", retryable=False

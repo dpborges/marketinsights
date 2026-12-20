@@ -32,6 +32,7 @@ Clock-based policies (end of day, midday) use America/New_York time and ignore t
 | `SectorSummaryService` | `sector/summary`, `sector/leadership` | `MiddayThenEndOfDayPolicy()` | Written before 12:00 → expires 12:00; else next 00:00 | Same rule |
 | `EarningsService.get_quarterly_earnings_growth` | `earnings/quarterly` | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
 | `EarningsService.get_yoy_growth_score` | `earnings/yoy-growth-score` | `EndOfDayPolicy()` | Expires at the next 00:00 | Expires at the next 00:00 |
+| `EarningsService.get_actual_vs_estimates` | `earnings/actual-vs-estimates` | `FixedPolicy(ttl_seconds=3600)` | Expires 1 hour after writing | Expires 1 hour after writing |
 
 Sector summary is cached per ETF symbol (and SPY) + period + as-of date (`mi:sector_summary:v1:{SYMBOL}:{PERIOD}:{DATE}`); ranking runs on every request, so leadership reuses the same keys.
 

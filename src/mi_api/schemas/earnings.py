@@ -3,7 +3,12 @@
 Quarters always carry the anchor fields; the growth fields vary with the
 `fields` query, so quarters allow extra keys (already camelCase from the SDK).
 Growth values are Decimal ratios (4 places), serialized as JSON strings.
+Estimates carry EPS and revenue actuals/estimates/diffs as Decimal strings and
+surprises as Decimal ratios (4 places, diff / |estimate|).
 """
+
+from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -52,6 +57,37 @@ class QuarterlyEarningsResponse(BaseModel):
 
 class YoyGrowthScoreResponse(EarningsModel):
     earnings_growth: list[YoyGrowthScore]
+    errors: list[CompanyItemError]
+    summary: BatchSummary
+
+
+class EarningsEstimateQuarter(EarningsModel):
+    """One reported quarter: actual vs. estimated EPS and revenue."""
+
+    date: str | None
+    eps_actual: Decimal | None
+    eps_estimated: Decimal | None
+    eps_diff: Decimal | None
+    eps_surprise: Decimal | None
+    eps_status: Literal["beat", "miss", "meet", "pending"]
+    revenue_actual: Decimal | None
+    revenue_estimated: Decimal | None
+    revenue_diff: Decimal | None
+    revenue_surprise: Decimal | None
+    revenue_status: Literal["beat", "miss", "meet", "pending"]
+    overall_status: Literal["doubleBeat", "doubleMiss", "split", "pending"]
+    last_updated: str | None
+
+
+class EarningsEstimates(EarningsModel):
+    symbol: str
+    period: Literal["quarter"]
+    limit: int
+    quarters: list[EarningsEstimateQuarter]
+
+
+class EarningsEstimatesResponse(EarningsModel):
+    actual_vs_estimates: list[EarningsEstimates]
     errors: list[CompanyItemError]
     summary: BatchSummary
 

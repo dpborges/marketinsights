@@ -1,4 +1,4 @@
-"""Internal asynchronous adapter for FMP earnings (income statement growth) data."""
+"""Internal asynchronous adapter for FMP earnings data (growth rows and report estimates)."""
 
 from typing import Any
 
@@ -10,6 +10,7 @@ from ..common.exceptions import ProviderError
 
 SUPPORTED_PERIODS = ("quarter", "annual")
 MAX_LIMIT = 40
+MAX_REPORT_LIMIT = 100
 
 
 class _EarningsSettings(BaseSettings):
@@ -51,6 +52,21 @@ class FMPEarningsAdapter:
             "income-statement-growth",
             {"symbol": symbol, "period": period.strip().lower(), "limit": str(limit)},
         )
+
+    async def get_earnings_reports(self, symbol: str, limit: int = 50) -> Any:
+        """Return raw earnings report rows (actual vs. estimated EPS and revenue), e.g. NVDA.
+
+        Rows are newest first and include upcoming reports with null actuals;
+        limit is the number of rows, 1 to 100.
+        """
+        symbol = self._validate_symbol(symbol)
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= MAX_REPORT_LIMIT
+        ):
+            raise _bad_request(f"limit must be an integer from 1 to {MAX_REPORT_LIMIT}.")
+        return await self._request("earnings", {"symbol": symbol, "limit": str(limit)})
 
     @staticmethod
     def _validate_symbol(symbol: str) -> str:

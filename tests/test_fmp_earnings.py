@@ -184,3 +184,87 @@ def test_runner_rejects_bad_arguments(
     assert fmp_earnings_run.main(argv) == 1
     assert json.loads(capsys.readouterr().out)["error"]["error_code"] == "BAD_REQUEST"
     runner_adapter.get_quarterly_earnings.assert_not_awaited()
+
+
+# ---------- get_earnings_reports ----------
+REPORTS_URL = "https://financialmodelingprep.com/stable/earnings"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [{"symbol": "NVDA", "date": "2027-02-25", "epsActual": None, "epsEstimated": 1.5}],
+        [],
+    ],
+)
+async def test_reports_raw_response_and_default_limit(http_get: AsyncMock, payload: object) -> None:
+    http_get.return_value = httpx.Response(200, json=payload, request=REQUEST)
+    assert await adapter().get_earnings_reports(" nvda ") == payload
+    http_get.assert_awaited_once_with(
+        REPORTS_URL, params={"symbol": "NVDA", "limit": "50", "apikey": "secret"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("symbol", "limit"),
+    [("", 50), ("NVDA,IBM", 50), ("NVDA", 0), ("NVDA", 101), ("NVDA", True), ("NVDA", "5")],
+)
+async def test_reports_invalid_input_is_rejected_without_io(
+    http_get: AsyncMock, symbol: str, limit: object
+) -> None:
+    with pytest.raises(ProviderError) as caught:
+        await adapter().get_earnings_reports(symbol, limit)  # type: ignore[arg-type]
+    assert caught.value.error_code == "BAD_REQUEST"
+    http_get.assert_not_awaited()
+
+
+async def test_reports_http_and_transport_errors(http_get: AsyncMock) -> None:
+    http_get.return_value = httpx.Response(429, request=REQUEST)
+    with pytest.raises(ProviderError) as caught:
+        await adapter().get_earnings_reports("NVDA")
+    assert (caught.value.error_code, caught.value.retryable) == ("RATE_LIMIT_EXCEEDED", True)
+    http_get.side_effect = httpx.ReadTimeout("slow")
+    with pytest.raises(ProviderError) as caught:
+        await adapter().get_earnings_reports("NVDA")
+    assert caught.value.error_code == "PROVIDER_TIMEOUT"
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["get_earnings_reports", "NVDA", "20"], ("NVDA", 20)),
+        (["get_earnings_reports", "NVDA"], ("NVDA", 50)),
+    ],
+)
+def test_runner_reports_argument_form(
+    runner_adapter: AsyncMock,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    expected: tuple[str, int],
+) -> None:
+    runner_adapter.get_earnings_reports.return_value = [{"symbol": "NVDA"}]
+    assert fmp_earnings_run.main(argv) == 0
+    runner_adapter.get_earnings_reports.assert_awaited_once_with(*expected)
+    assert json.loads(capsys.readouterr().out) == {"data": [{"symbol": "NVDA"}], "error": {}}
+
+
+def test_runner_reports_interactive(
+    runner_adapter: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_adapter.get_earnings_reports.return_value = [{"symbol": "NVDA"}]
+    answers = iter(["get_earnings_reports", "NVDA", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    assert fmp_earnings_run.main([]) == 0
+    runner_adapter.get_earnings_reports.assert_awaited_once_with("NVDA", 50)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["get_earnings_reports", "NVDA", "ten"], ["get_earnings_reports", "NVDA", "5", "extra"]],
+)
+def test_runner_reports_rejects_bad_arguments(
+    runner_adapter: AsyncMock, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    assert fmp_earnings_run.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["error"]["error_code"] == "BAD_REQUEST"
+    runner_adapter.get_earnings_reports.assert_not_awaited()

@@ -174,6 +174,7 @@ def test_registry_has_every_service() -> None:
         "SectorSummaryService",
         "EarningsService.get_quarterly_earnings_growth",
         "EarningsService.get_yoy_growth_score",
+        "EarningsService.get_actual_vs_estimates",
     }
     assert POLICIES["AnalystService"] == EndOfDayPolicy()
     assert POLICIES["CompanyService.get_profile"] == RollingPolicy(ttl_seconds=300)
@@ -184,6 +185,7 @@ def test_registry_has_every_service() -> None:
     assert POLICIES["SectorSummaryService"] == MiddayThenEndOfDayPolicy()
     assert POLICIES["EarningsService.get_quarterly_earnings_growth"] == EndOfDayPolicy()
     assert POLICIES["EarningsService.get_yoy_growth_score"] == EndOfDayPolicy()
+    assert POLICIES["EarningsService.get_actual_vs_estimates"] == FixedPolicy(ttl_seconds=3600)
 
 
 # ---------- keys and serialization ----------
@@ -453,3 +455,44 @@ async def test_earnings_rows_cached_per_symbol_and_errors_not_cached() -> None:
     await service.get_quarterly_earnings_growth("IBM")
     assert make_key("earnings_quarterly", "v1", "IBM", "quarter", "4") in store.store
     assert adapter.get_quarterly_earnings.await_count == 4
+
+
+async def test_actual_vs_estimates_share_one_cached_fetch_per_symbol() -> None:
+    store = FakeCache()
+    adapter = AsyncMock(spec=EarningsAdapter)
+    adapter.get_earnings_reports.return_value = [
+        {
+            "date": "2027-02-25",
+            "epsActual": None,
+            "epsEstimated": 1.5,
+            "revenueActual": None,
+            "revenueEstimated": 100,
+        },
+        {
+            "date": "2026-11-19",
+            "epsActual": 1.3,
+            "epsEstimated": 1.25,
+            "revenueActual": 110,
+            "revenueEstimated": 100,
+        },
+        {
+            "date": "2026-08-19",
+            "epsActual": 1.0,
+            "epsEstimated": 1.25,
+            "revenueActual": 90,
+            "revenueEstimated": 100,
+        },
+    ]
+    service = EarningsService(adapter, cache=response_cache(store))
+    one = await service.get_actual_vs_estimates("NVDA", limit=1)
+    four = await service.get_actual_vs_estimates("NVDA")
+    assert adapter.get_earnings_reports.await_count == 1  # every limit shares one key
+    assert [q["overallStatus"] for q in one["actualVsEstimates"][0]["quarters"]] == ["doubleBeat"]
+    assert [q["overallStatus"] for q in four["actualVsEstimates"][0]["quarters"]] == [
+        "doubleBeat",
+        "doubleMiss",
+    ]
+    key = make_key("earnings_actual_vs_estimates", "v1", "NVDA")
+    assert set(store.store) == {key}
+    # Fixed one-hour policy: written 10:00 -> expires 11:00 the same day.
+    assert store.expiry[key] == int(ny(2026, 12, 16, 11).timestamp())

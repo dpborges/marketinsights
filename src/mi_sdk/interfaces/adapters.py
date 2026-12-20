@@ -55,10 +55,14 @@ class CompanyAdapter(Protocol):
 
 
 class EarningsAdapter(Protocol):
-    """Async earnings boundary returning income-statement growth rows, newest first."""
+    """Async earnings boundary returning growth rows and report rows, newest first."""
 
     async def get_quarterly_earnings(
         self, symbol: str, period: str = "quarter", limit: int = 8
     ) -> Any:
         """Return an array of growth rows (symbol, date, fiscalYear, period, growth*), or []."""
+        ...
+
+    async def get_earnings_reports(self, symbol: str, limit: int = 50) -> Any:
+        """Return report rows (date, epsActual, epsEstimated, revenueActual, ...), or []."""
         ...

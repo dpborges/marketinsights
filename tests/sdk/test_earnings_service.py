@@ -238,3 +238,118 @@ async def test_score_invalid_input(adapter: AsyncMock, kwargs: dict[str, Any]) -
         await EarningsService(adapter).get_yoy_growth_score("IBM", **kwargs)
     assert caught.value.error_code == "BAD_REQUEST"
     adapter.get_quarterly_earnings.assert_not_awaited()
+
+
+# ---------- get_actual_vs_estimates ----------
+def report_rows(symbol: str) -> list[dict[str, Any]]:
+    """FMP-like /earnings rows, unsorted: 2 scheduled (no actuals) and 6 reported."""
+    scheduled = [
+        {
+            "symbol": symbol,
+            "date": day,
+            "epsActual": None,
+            "epsEstimated": 1.5,
+            "revenueActual": None,
+            "revenueEstimated": 6.0e10,
+            "lastUpdated": "2026-12-18",
+        }
+        for day in ("2027-05-27", "2027-02-25")
+    ]
+    reported = [
+        {
+            "symbol": symbol,
+            "date": f"2026-{month:02d}-15",
+            "epsActual": 1.1,
+            "epsEstimated": 1.0,
+            "revenueActual": 90,
+            "revenueEstimated": 100,
+            "lastUpdated": None,
+        }
+        for month in (1, 3, 5, 7, 9, 11)
+    ]
+    return [*reported, *scheduled]
+
+
+@pytest.fixture
+def estimates_adapter() -> AsyncMock:
+    mock = AsyncMock(spec=EarningsAdapter)
+    mock.get_earnings_reports.side_effect = lambda symbol, limit: report_rows(symbol)
+    return mock
+
+
+async def test_actual_vs_estimates_defaults(estimates_adapter: AsyncMock) -> None:
+    result = await EarningsService(estimates_adapter).get_actual_vs_estimates(["nvda", "IBM"])
+    assert list(result) == ["actualVsEstimates", "errors", "summary"]
+    assert result["summary"] == {"requested": 2, "successful": 2, "failed": 0}
+    estimates_adapter.get_earnings_reports.assert_any_await("NVDA", 50)
+    block = result["actualVsEstimates"][0]
+    assert (block["symbol"], block["period"], block["limit"]) == ("NVDA", "quarter", 4)
+    # Newest reported quarters only; scheduled rows without actuals are skipped.
+    assert [q["date"] for q in block["quarters"]] == [
+        "2026-11-15",
+        "2026-09-15",
+        "2026-07-15",
+        "2026-05-15",
+    ]
+    quarter = block["quarters"][0]
+    assert (quarter["epsStatus"], quarter["revenueStatus"]) == ("beat", "miss")
+    assert quarter["epsSurprise"] == Decimal("0.1000")
+    assert quarter["revenueSurprise"] == Decimal("-0.1000")
+    assert quarter["overallStatus"] == "split"
+
+
+async def test_actual_vs_estimates_limit(estimates_adapter: AsyncMock) -> None:
+    service = EarningsService(estimates_adapter)
+    two = await service.get_actual_vs_estimates("NVDA", limit=2)
+    assert [q["date"] for q in two["actualVsEstimates"][0]["quarters"]] == [
+        "2026-11-15",
+        "2026-09-15",
+    ]
+    many = await service.get_actual_vs_estimates("NVDA", limit=40)
+    assert len(many["actualVsEstimates"][0]["quarters"]) == 6  # only what was reported
+    estimates_adapter.get_earnings_reports.assert_awaited_with("NVDA", 50)
+
+
+@pytest.mark.parametrize(
+    ("period", "limit"),
+    [
+        ("upcoming", 4),
+        ("annual", 4),
+        (None, 4),
+        ("quarter", 0),
+        ("quarter", 41),
+        ("quarter", True),
+        ("quarter", None),
+    ],
+)
+async def test_actual_vs_estimates_invalid_query(
+    estimates_adapter: AsyncMock, period: object, limit: object
+) -> None:
+    with pytest.raises(MarketDataError) as caught:
+        await EarningsService(estimates_adapter).get_actual_vs_estimates(
+            "NVDA",
+            period=period,  # type: ignore[arg-type]
+            limit=limit,  # type: ignore[arg-type]
+        )
+    assert caught.value.error_code == "BAD_REQUEST"
+    estimates_adapter.get_earnings_reports.assert_not_awaited()
+
+
+async def test_actual_vs_estimates_empty_payload_is_item_error(
+    estimates_adapter: AsyncMock,
+) -> None:
+    estimates_adapter.get_earnings_reports.side_effect = lambda symbol, limit: (
+        [] if symbol == "NONE" else report_rows(symbol)
+    )
+    result = await EarningsService(estimates_adapter).get_actual_vs_estimates(["NVDA", "NONE"])
+    assert result["summary"] == {"requested": 2, "successful": 1, "failed": 1}
+    assert [(e["symbol"], e["code"]) for e in result["errors"]] == [("NONE", "SYMBOL_NOT_FOUND")]
+
+
+async def test_actual_vs_estimates_provider_outage_raises(estimates_adapter: AsyncMock) -> None:
+    estimates_adapter.get_earnings_reports.side_effect = ProviderError(
+        "down", provider="FMP", error_code="PROVIDER_UNAVAILABLE", retryable=True
+    )
+    with pytest.raises(MarketDataError) as caught:
+        await EarningsService(estimates_adapter).get_actual_vs_estimates("NVDA")
+    assert caught.value.error_code == "PROVIDER_UNAVAILABLE"

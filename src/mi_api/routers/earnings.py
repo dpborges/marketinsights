@@ -6,6 +6,9 @@ anchor fields plus the requested field groups, as Decimal ratio strings.
 GET /api/v1/earnings/yoy-growth-score?symbols=IBM,ORCL&limit=8 returns, per
 symbol, the YoY growth score band, its 1-10 value and the revenue trend, scored
 on exactly `limit` quarters (8 to 40, default 8).
+GET /api/v1/earnings/actual-vs-estimates?symbols=NVDA,IBM&limit=2 returns, per
+symbol, the last `limit` reported quarters (default 4, 1 to 40) of actual vs.
+estimated EPS and revenue with diffs, surprises and beat/miss statuses.
 GET /api/v1/earnings/field-groups lists the anchor fields and every field group.
 Item failures return HTTP 200; invalid queries return 400; operation-wide
 outages/timeouts return 503/504.
@@ -17,6 +20,7 @@ from fastapi import APIRouter, Depends
 
 from mi_api.dependencies.company import get_company_symbols
 from mi_api.dependencies.earnings import (
+    EstimatesLimitQuery,
     FieldsQuery,
     QuarterlyLimitQuery,
     ScoreLimitQuery,
@@ -26,12 +30,17 @@ from mi_api.dependencies.earnings import (
 )
 from mi_api.schemas.company import CompanyOperationErrorResponse
 from mi_api.schemas.earnings import (
+    EarningsEstimatesResponse,
     EarningsFieldGroupsResponse,
     QuarterlyEarningsResponse,
     YoyGrowthScoreResponse,
 )
 from mi_api.schemas.errors import ErrorEnvelope
-from mi_sdk.services.earnings_service import MIN_SCORE_LIMIT, EarningsService
+from mi_sdk.services.earnings_service import (
+    DEFAULT_ESTIMATE_LIMIT,
+    MIN_SCORE_LIMIT,
+    EarningsService,
+)
 
 router = APIRouter(
     prefix="/earnings",
@@ -81,6 +90,23 @@ async def yoy_growth_score(
         limit=parse_limit(limit, minimum=MIN_SCORE_LIMIT),
     )
     return YoyGrowthScoreResponse.model_validate(result)
+
+
+@router.get(
+    "/actual-vs-estimates",
+    response_model=EarningsEstimatesResponse,
+    summary="Get actual vs. estimated EPS and revenue for recent quarters",
+)
+async def actual_vs_estimates(
+    symbols: Annotated[list[str], Depends(get_company_symbols)],
+    service: Annotated[EarningsService, Depends(get_earnings_service)],
+    limit: EstimatesLimitQuery = str(DEFAULT_ESTIMATE_LIMIT),
+) -> EarningsEstimatesResponse:
+    """Return the last `limit` reported quarters' actuals vs. estimates per symbol."""
+    result = await service.get_actual_vs_estimates(
+        symbols, period="quarter", limit=parse_limit(limit)
+    )
+    return EarningsEstimatesResponse.model_validate(result)
 
 
 @router.get(
