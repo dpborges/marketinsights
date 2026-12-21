@@ -10,6 +10,7 @@ from .earnings import router as earnings_router
 from .health import router as health_router
 from .sector import router as sector_router
 from .system import router as system_router
+from .technical import router as technical_router
 
 
 def build_api_router() -> APIRouter:
@@ -23,6 +24,7 @@ def build_api_router() -> APIRouter:
     router.include_router(earnings_router)
     router.include_router(sector_router)
     router.include_router(system_router)
+    router.include_router(technical_router)
     return router
 
 

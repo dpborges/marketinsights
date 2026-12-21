@@ -3,7 +3,7 @@
 Run: uv run pytest tests/sdk/test_cache.py --no-cov -q
 """
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -177,6 +177,7 @@ def test_registry_has_every_service() -> None:
         "EarningsService.get_yoy_growth_score",
         "EarningsService.get_actual_vs_estimates",
         "EarningsService.get_surprise_summary",
+        "TechnicalService.get_relative_strength",
     }
     assert POLICIES["AnalystService"] == EndOfDayPolicy()
     assert POLICIES["CompanyService.get_profile"] == RollingPolicy(ttl_seconds=300)
@@ -189,6 +190,7 @@ def test_registry_has_every_service() -> None:
     assert POLICIES["EarningsService.get_yoy_growth_score"] == EndOfDayPolicy()
     assert POLICIES["EarningsService.get_actual_vs_estimates"] == FixedPolicy(ttl_seconds=3600)
     assert POLICIES["EarningsService.get_surprise_summary"] == EndOfDayPolicy()
+    assert POLICIES["TechnicalService.get_relative_strength"] == EndOfDayPolicy()
 
 
 # ---------- keys and serialization ----------
@@ -550,3 +552,46 @@ async def test_surprise_summary_cached_until_midnight_with_decimals_restored() -
     await service.get_surprise_summary("NVDA", limit=1)
     assert make_key("earnings_surprise_summary", "v1", "NVDA", "1") in store.store
     assert adapter.get_earnings_reports.await_count == 1
+
+
+# ---------- technical: raw adjusted closes cached per symbol ----------
+def _technical_rows(count: int, close: float) -> list[dict[str, Any]]:
+    days: list[date] = []
+    day = date(2026, 12, 15)
+    while len(days) < count:
+        if day.weekday() < 5:
+            days.append(day)
+        day -= timedelta(days=1)
+    return [{"date": d.isoformat(), "adjClose": close} for d in days]
+
+
+async def test_technical_closes_cached_per_symbol_and_benchmark_shared() -> None:
+    from mi_sdk.services.technical_service import TechnicalService, window_days
+
+    data: dict[str, Any] = {
+        "SPY": _technical_rows(30, 100.0),
+        "NVDA": _technical_rows(30, 50.0),
+        "MSFT": _technical_rows(30, 400.0),
+        "BAD": [],
+    }
+    adapter = MagicMock()
+    adapter.get_adjusted_prices = AsyncMock(side_effect=lambda symbol, f, t: data[symbol])
+    store = FakeCache()
+    service = TechnicalService(adapter, cache=response_cache(store), clock=lambda: NOW)
+
+    first = await service.get_relative_strength(["NVDA", "BAD"], periods="1D")
+    assert first["errors"][0]["code"] == "SYMBOL_NOT_FOUND"
+    days = window_days(["1D"])
+    assert set(store.store) == {
+        f"mi:technical_adj_close:v1:{symbol}:{days}:2026-12-16" for symbol in ("SPY", "NVDA")
+    }  # the BAD error is not cached
+    assert adapter.get_adjusted_prices.await_count == 3
+
+    # SPY and NVDA come from the cache; only MSFT (and BAD again) go to the provider.
+    second = await service.get_relative_strength(["NVDA", "MSFT", "BAD"], periods="1D")
+    assert [c.args[0] for c in adapter.get_adjusted_prices.await_args_list[3:]] == [
+        "MSFT",
+        "BAD",
+    ]
+    assert second["relativeStrength"][0] == first["relativeStrength"][0]  # hit == fresh
+    assert isinstance(second["benchmark"]["periods"][0]["endPrice"], Decimal)

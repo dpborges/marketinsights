@@ -10,6 +10,7 @@ from .providers.fmp.fmp_adapter import FMPAdapter
 from .providers.fmp.fmp_analyst import FMPAnalystAdapter
 from .providers.fmp.fmp_company import FMPCompanyAdapter
 from .providers.fmp.fmp_earnings import FMPEarningsAdapter
+from .providers.fmp.fmp_technical import FMPTechnicalAdapter
 from .services.analyst_service import AnalystService
 from .services.batch_result_handler import translate_provider_error
 from .services.calculation_service import CalculationService
@@ -19,6 +20,7 @@ from .services.exceptions import MarketDataError
 from .services.sector_leadership_service import SectorLeadershipService
 from .services.sector_performance_service import SectorPerformanceServiceImpl
 from .services.sector_summary_service import SectorSummaryService
+from .services.technical_service import TechnicalService
 
 
 class ServiceFactory:
@@ -89,6 +91,23 @@ class ServiceFactory:
         except ProviderError as exc:
             raise translate_provider_error(exc) from exc
         return EarningsService(adapter, cache=self.response_cache)
+
+    def create_technical_service(self) -> TechnicalService:
+        """Create the technical service using configured credentials and request timeout."""
+        if self.settings.provider.lower() != "fmp":
+            raise MarketDataError(
+                "Unsupported technical provider.",
+                "CONFIGURATION_ERROR",
+                retryable=False,
+            )
+        try:
+            adapter = FMPTechnicalAdapter(
+                api_key=self.settings.providers.fmp_api_key or "",
+                timeout=self.settings.providers.request_timeout,
+            )
+        except ProviderError as exc:
+            raise translate_provider_error(exc) from exc
+        return TechnicalService(adapter, cache=self.response_cache)
 
     def create_calculation_service(
         self,

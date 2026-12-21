@@ -66,3 +66,11 @@ class EarningsAdapter(Protocol):
     async def get_earnings_reports(self, symbol: str, limit: int = 50) -> Any:
         """Return report rows (date, epsActual, epsEstimated, revenueActual, ...), or []."""
         ...
+
+
+class TechnicalAdapter(Protocol):
+    """Async price-history boundary for technical calculations."""
+
+    async def get_adjusted_prices(self, symbol: str, from_date: str, to_date: str) -> Any:
+        """Return dividend-adjusted daily rows (date, adjClose, ...), newest first, or []."""
+        ...

@@ -30,6 +30,7 @@ from ..cache.helper import Fetch, ResponseCache, make_key, run_cached
 from ..cache.policies import POLICIES
 from ..domain.exceptions import DataValidationError
 from ..interfaces.adapters import HistoricalPricingAdapter
+from .relative_strength import excess_return_pct, return_pct
 
 BENCHMARK_SYMBOL = "SPY"
 
@@ -233,7 +234,7 @@ class SectorSummaryService:
                     symbol_price["current"]["adjustedClose"]
                     - symbol_price["lookback"]["adjustedClose"]
                 )
-                excess_return_pct = sector_return_pct - benchmark_return_pct
+                period_excess_pct = excess_return_pct(sector_return_pct, benchmark_return_pct)
                 summary = {
                     "periodCode": period_code,
                     "symbol": symbol,
@@ -250,8 +251,8 @@ class SectorSummaryService:
                         "returnPct": round(sector_return_pct, 4),
                     },
                     "relativeStrength": {
-                        "excessReturnPct": round(excess_return_pct, 4),
-                        "outperformedBenchmark": excess_return_pct > 0,
+                        "excessReturnPct": round(period_excess_pct, 4),
+                        "outperformedBenchmark": period_excess_pct > 0,
                     },
                 }
                 per_period_summaries.append(summary)
@@ -470,6 +471,6 @@ class SectorSummaryService:
         return rankings
 
     def _calculate_return_pct(self, current: float, lookback: float) -> float:
-        if lookback == 0:
-            return 0.0
-        return ((current - lookback) / lookback) * 100.0
+        # Sector contract: a non-positive lookback reports 0.0 (shared math returns None).
+        result = return_pct(current, lookback)
+        return 0.0 if result is None else result

@@ -33,12 +33,14 @@ FastAPI service that normalizes market data from multiple vendors (FMP, AlphaVan
 - Type-check: `uv run mypy`
 - Live tests (excluded by default; need the dev stack, `MARKET_FMP_API_KEY`, `ADMIN_API_KEY`): `uv run pytest -m live --no-cov -q`
 - Run (Windows host, legacy): `PYTHONUTF8=1 MSYS_NO_PATHCONV=1 uv run fastapi dev src/mi_api/main.py --host 127.0.0.1 --port 8000` — Claude: run in background; check http://127.0.0.1:8000/docs to confirm it's up. `PYTHONUTF8=1` is required in non-console shells: the fastapi CLI prints an emoji that crashes on Windows cp1252 with `UnicodeEncodeError`.
-- Sector CLI: `PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.cli.sector_service_cli --help`
+- CLI (Linux): `uv run mi --help` — `mi sector ...`, `mi technical relative-strength --symbols NVDA,MSFT`. Entry point `src/mi_sdk/cli/main.py` (`[project.scripts]`; the project is installed editable by `uv sync`).
+- Sector CLI (Windows, legacy): `PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.cli.sector_service_cli --help`
 
 ## Layout (three layers: API → SDK → Provider)
 - `src/mi_api/` FastAPI: `main.py` (`create_app` factory), `routers/` (thin), `schemas/` (Pydantic), `dependencies/` (service DI), `exception_handlers.py`, `config/settings.py`.
 - `src/mi_sdk/` SDK: `services/` (domain logic), `factory.py` (`ServiceFactory` builds services + adapters), `interfaces/adapters.py` (Protocols each adapter satisfies), `domain/`, `config/`.
-- `src/mi_sdk/providers/fmp/` adapters `fmp_<domain>.py` + manual runners `fmp_<domain>_run.py`.
+- `src/mi_sdk/providers/fmp/` adapters `fmp_<domain>.py` (company, earnings, analyst, technical; legacy `fmp_adapter.py`) + manual runners `fmp_<domain>_run.py`. All build clients with `fmp_async_client` (`metered_client.py`) so calls reach the FMP rate log.
+- Domains: calculation = maths for decisions/risk (stop-loss, risk-reward); technical = price-history and comparative performance (relative strength). See `docs/mi_api/api-highlevel-documentation.md`.
 - `tests/` → `test_fmp_*.py` (adapter, httpx mocked), `sdk/`, `api/`, `cli/`.
 - `.github/prompt_templates/` + `.github/prompts/` are the user's prompt library; when asked to "run" a prompt file, follow it as a spec.
 

@@ -125,6 +125,8 @@ POLICIES: dict[str, ExpiryPolicy] = {
     "CompanyService.get_price_quote": RollingPolicy(ttl_seconds=30),
     # Sector summary and leadership (leadership is built from the summary).
     "SectorSummaryService": MiddayThenEndOfDayPolicy(),
+    # Raw dividend-adjusted closes per symbol; refreshed once a day.
+    "TechnicalService.get_relative_strength": EndOfDayPolicy(),
     "EarningsService.get_quarterly_earnings_growth": EndOfDayPolicy(),
     "EarningsService.get_yoy_growth_score": EndOfDayPolicy(),
     # One hour, regardless of the calendar, so actuals appear soon after a release.
