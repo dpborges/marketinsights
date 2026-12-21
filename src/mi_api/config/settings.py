@@ -49,6 +49,12 @@ class APISettings(BaseSettings):
     enable_docs: bool = True
     secret_key: SecretStr | None = None
     access_token_expire_minutes: int = Field(default=30, ge=1)
+    # FMP rate log: daily JSONL files, one line per active interval (docs/logs/fmp_rate_log.md).
+    fmp_rate_log_enabled: bool = False
+    fmp_rate_log_dir: str = "logs/fmp_rate"
+    fmp_rate_log_interval_sec: int = Field(default=60, ge=10, le=3600)
+    fmp_rate_log_retention_days: int = Field(default=0, ge=0)  # 0 = keep all files
+    fmp_rate_limit_per_min: int = Field(default=300, ge=1)
 
     @field_validator("api_v1_prefix")
     @classmethod

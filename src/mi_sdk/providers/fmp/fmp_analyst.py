@@ -23,6 +23,7 @@ from ...domain.exceptions import (
     ProviderUnavailableError,
     RateLimitError,
 )
+from .metered_client import fmp_async_client
 
 
 class _AnalystSettings(BaseSettings):
@@ -77,7 +78,7 @@ class FMPAnalystAdapter:
         symbol = symbol.strip().upper()
         if "," in symbol or any(character.isspace() for character in symbol):
             raise DataValidationError("Provide only one stock symbol, not multiple symbols.")
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with fmp_async_client(self.timeout) as client:
             payload = await self._request(client, endpoint, symbol)
         if not isinstance(payload, list) or any(not isinstance(row, dict) for row in payload):
             raise DataValidationError(f"Unexpected analyst response for {symbol}.")

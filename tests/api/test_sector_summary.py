@@ -323,10 +323,15 @@ async def test_summary_awaits_real_sdk_and_async_provider(
     clients: list[httpx.AsyncClient] = []
 
     def make_client(**kwargs: Any) -> httpx.AsyncClient:
-        instance = async_client(transport=httpx.MockTransport(respond), **kwargs)
+        instance = async_client(**kwargs)
         clients.append(instance)
         return instance
 
+    # The metered FMP client wraps this transport, so the call is still counted.
+    monkeypatch.setattr(
+        "mi_sdk.providers.fmp.metered_client.httpx.AsyncHTTPTransport",
+        lambda: httpx.MockTransport(respond),
+    )
     monkeypatch.setattr("mi_sdk.providers.fmp.fmp_adapter.httpx.AsyncClient", make_client)
     service = SectorSummaryService(FMPAdapter(api_key="test-key"))
     application.dependency_overrides[get_sector_summary_service] = lambda: service

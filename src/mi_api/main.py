@@ -1,7 +1,8 @@
 """FastAPI application construction and ASGI entry point."""
 
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from fastapi import FastAPI
@@ -16,9 +17,11 @@ from mi_api.errors import register_exception_handlers
 from mi_api.exception_handlers import market_data_error_handler
 from mi_api.middleware import RequestContextMiddleware
 from mi_api.observability import configure_logging, get_logger
+from mi_api.observability.fmp_rate_log import DailyJsonlFile, FmpRateLogWriter
 from mi_api.routers import build_api_router, health_router
 from mi_sdk.cache import CacheSwitch, RedisCache, ResponseCache, WeekdayCalendar, XNYSCalendar
 from mi_sdk.interfaces.cache import MarketCalendar
+from mi_sdk.metrics import get_fmp_meter
 from mi_sdk.services.exceptions import MarketDataError
 
 
@@ -29,6 +32,43 @@ def _market_calendar(logger: Any) -> MarketCalendar:
     except Exception:
         logger.warning("market_calendar_unavailable", fallback="weekdays", exc_info=True)
         return WeekdayCalendar()
+
+
+def _start_fmp_rate_log(settings: APISettings, logger: Any) -> Any:
+    """Start the per-interval FMP rate log task; None when disabled or the file is unusable."""
+    if not settings.fmp_rate_log_enabled:
+        return None
+    rate_file = DailyJsonlFile(
+        settings.fmp_rate_log_dir, retention_days=settings.fmp_rate_log_retention_days
+    )
+    if not rate_file.open_check():
+        return None
+    meter = get_fmp_meter()
+    meter.snapshot_and_reset()  # drop anything counted before startup
+    writer = FmpRateLogWriter(
+        meter,
+        rate_file,
+        settings.fmp_rate_log_interval_sec,
+        settings.fmp_rate_limit_per_min,
+    )
+    task = asyncio.create_task(writer.run(), name="fmp_rate_log")
+    logger.info(
+        "fmp_rate_log_started",
+        dir=settings.fmp_rate_log_dir,
+        retention_days=settings.fmp_rate_log_retention_days,
+        interval_sec=settings.fmp_rate_log_interval_sec,
+    )
+    return task, writer
+
+
+async def _stop_fmp_rate_log(started: Any) -> None:
+    if started is None:
+        return
+    task, writer = started
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    writer.close()  # flushes the partial last window
 
 
 def _lifespan(settings: APISettings) -> Any:
@@ -58,10 +98,13 @@ def _lifespan(settings: APISettings) -> Any:
             if app.state.redis is not None
             else None
         )
+        fmp_rate_log = _start_fmp_rate_log(settings, logger)
+        app.state.fmp_rate_task = fmp_rate_log[0] if fmp_rate_log else None
         logger.info("application_started", environment=settings.app_env.value)
         try:
             yield
         finally:
+            await _stop_fmp_rate_log(fmp_rate_log)
             if app.state.redis is not None:
                 await app.state.redis.close()
             if app.state.database is not None:
@@ -96,6 +139,7 @@ def create_app(settings: APISettings | None = None) -> FastAPI:
     application.state.database = None
     application.state.redis = None
     application.state.response_cache = None
+    application.state.fmp_rate_task = None
     application.state.cache_switch = CacheSwitch(resolved_settings.cache_enabled)
 
     application.include_router(health_router)

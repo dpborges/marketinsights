@@ -21,6 +21,8 @@ from ...domain.exceptions import (
     # SdkError,
     # SymbolNotFoundError,
 )
+from .metered_client import fmp_async_client
+
 # from ...domain.models.sector_performance import (
 #    SectorPerformanceRequest,
 #    SectorPerformanceResponse,
@@ -173,7 +175,7 @@ class FMPAdapter:
         params = {"apikey": self.api_key}
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with fmp_async_client(self.timeout) as client:
                 response = await client.get(url, params=params)
                 response.raise_for_status()
                 payload = response.json()
@@ -253,7 +255,7 @@ class FMPAdapter:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with fmp_async_client(self.timeout) as client:
                 response = await client.get(url, params=params)
                 response.raise_for_status()
                 payload = response.json()

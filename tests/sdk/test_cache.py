@@ -30,6 +30,7 @@ from mi_sdk.cache import (
     make_key,
 )
 from mi_sdk.interfaces.adapters import AnalystAdapter, CompanyAdapter, EarningsAdapter
+from mi_sdk.metrics import get_fmp_meter
 from mi_sdk.services import AnalystService
 from mi_sdk.services.batch_result_handler import collect_batch
 from mi_sdk.services.company_service import CompanyService
@@ -271,6 +272,18 @@ async def test_partial_hit_computes_only_misses() -> None:
         {"symbol": "AAPL", "price": 9.0},
         {"symbol": "MSFT", "price": 1.0},
     ]
+
+
+async def test_cache_hits_and_misses_are_metered() -> None:
+    store = FakeCache()
+    cache = response_cache(store)
+    store.store[key("AAPL")] = '{"symbol":"AAPL","price":9.0}'
+    fetch = AsyncMock(side_effect=lambda symbol: {"symbol": symbol, "price": 1.0})
+    get_fmp_meter().snapshot_and_reset()
+
+    await run_batch(cache, ["AAPL", "MSFT", "IBM"], fetch)
+    counts = get_fmp_meter().snapshot_and_reset()
+    assert (counts.cache_hits, counts.cache_misses) == (1, 2)
 
 
 async def test_errors_are_not_cached() -> None:

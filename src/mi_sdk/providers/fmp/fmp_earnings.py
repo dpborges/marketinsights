@@ -7,6 +7,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ..common.exceptions import ProviderError
+from .metered_client import fmp_async_client
 
 SUPPORTED_PERIODS = ("quarter", "annual")
 MAX_LIMIT = 40
@@ -80,7 +81,7 @@ class FMPEarningsAdapter:
     async def _request(self, endpoint: str, params: dict[str, str]) -> Any:
         """Apply shared transport and error handling to earnings endpoints."""
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with fmp_async_client(self.timeout) as client:
                 response = await client.get(
                     f"{self.base_url}/{endpoint}", params={**params, "apikey": self._api_key}
                 )

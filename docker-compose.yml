@@ -11,6 +11,9 @@ services:
       REDIS_URL: redis://redis:6379/0
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      # FMP rate log (FMP_RATE_LOG_DIR=logs/fmp_rate). Create ./logs first so it is not root-owned.
+      - ./logs:/app/logs
     depends_on:
       postgres:
         condition: service_healthy

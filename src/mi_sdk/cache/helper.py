@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Any, TypeVar
 
 from ..interfaces.cache import Cache, MarketCalendar
+from ..metrics.fmp_meter import get_fmp_meter
 from .policies import ExpiryPolicy, expiry_ts
 
 logger = logging.getLogger(__name__)
@@ -96,7 +97,9 @@ class ResponseCache:
         async def cached_fetch(item: str) -> Any:
             key = keys.get(item) or key_for(item)
             if key in hits:
+                get_fmp_meter().record_cache_hit()
                 return hits[key]
+            get_fmp_meter().record_cache_miss()
             value = await fetch(item)  # errors propagate and are never cached
             fresh[key] = value
             return value
