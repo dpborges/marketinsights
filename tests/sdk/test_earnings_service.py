@@ -353,3 +353,67 @@ async def test_actual_vs_estimates_provider_outage_raises(estimates_adapter: Asy
     with pytest.raises(MarketDataError) as caught:
         await EarningsService(estimates_adapter).get_actual_vs_estimates("NVDA")
     assert caught.value.error_code == "PROVIDER_UNAVAILABLE"
+
+
+# ---------- get_surprise_summary ----------
+async def test_surprise_summary_defaults(estimates_adapter: AsyncMock) -> None:
+    result = await EarningsService(estimates_adapter).get_surprise_summary(["nvda", "IBM"])
+    assert list(result) == ["surpriseSummary", "errors", "summary"]
+    assert result["summary"] == {"requested": 2, "successful": 2, "failed": 0}
+    estimates_adapter.get_earnings_reports.assert_any_await("NVDA", 50)
+    item = result["surpriseSummary"][0]
+    # report_rows: 6 reported quarters (EPS 1.1 vs 1.0, revenue 90 vs 100); scheduled skipped.
+    assert item == {
+        "symbol": "NVDA",
+        "limit": 12,
+        "quartersEvaluated": 6,
+        "asOfDate": "2026-11-15",
+        "latestEpsSurprisePct": Decimal("10.00"),
+        "latestRevenueSurprisePct": Decimal("-10.00"),
+        "averageEpsSurprisePct": Decimal("10.00"),
+        "averageRevenueSurprisePct": Decimal("-10.00"),
+        "consecutiveEpsBeats": 6,
+        "epsBeatStreakCapped": True,
+        "consecutiveRevenueBeats": 0,
+        "revenueBeatStreakCapped": False,
+    }
+
+
+async def test_surprise_summary_limit(estimates_adapter: AsyncMock) -> None:
+    result = await EarningsService(estimates_adapter).get_surprise_summary("NVDA", limit=2)
+    item = result["surpriseSummary"][0]
+    assert (item["limit"], item["quartersEvaluated"], item["consecutiveEpsBeats"]) == (2, 2, 2)
+
+
+@pytest.mark.parametrize("limit", [0, 21, True, "12", None])
+async def test_surprise_summary_invalid_limit(estimates_adapter: AsyncMock, limit: object) -> None:
+    with pytest.raises(MarketDataError) as caught:
+        await EarningsService(estimates_adapter).get_surprise_summary(
+            "NVDA",
+            limit=limit,  # type: ignore[arg-type]
+        )
+    assert caught.value.error_code == "BAD_REQUEST"
+    estimates_adapter.get_earnings_reports.assert_not_awaited()
+
+
+async def test_surprise_summary_item_errors(estimates_adapter: AsyncMock) -> None:
+    scheduled_only = [row for row in report_rows("NEW") if row["epsActual"] is None]
+    estimates_adapter.get_earnings_reports.side_effect = lambda symbol, limit: (
+        [] if symbol == "NONE" else scheduled_only if symbol == "NEW" else report_rows(symbol)
+    )
+    result = await EarningsService(estimates_adapter).get_surprise_summary(["NVDA", "NONE", "NEW"])
+    assert result["summary"] == {"requested": 3, "successful": 1, "failed": 2}
+    assert [(e["symbol"], e["code"]) for e in result["errors"]] == [
+        ("NONE", "SYMBOL_NOT_FOUND"),
+        ("NEW", "SYMBOL_NOT_FOUND"),
+    ]
+    assert "No reported earnings" in result["errors"][1]["message"]
+
+
+async def test_surprise_summary_provider_outage_raises(estimates_adapter: AsyncMock) -> None:
+    estimates_adapter.get_earnings_reports.side_effect = ProviderError(
+        "slow", provider="FMP", error_code="PROVIDER_TIMEOUT", retryable=True
+    )
+    with pytest.raises(MarketDataError) as caught:
+        await EarningsService(estimates_adapter).get_surprise_summary(["NVDA", "IBM"])
+    assert caught.value.error_code == "PROVIDER_TIMEOUT"

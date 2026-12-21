@@ -14,6 +14,7 @@ from mi_sdk.services.earnings_service import (
     ALL_FIELDS,
     GROWTH_FIELD_GROUPS,
     MAX_LIMIT,
+    MAX_SUMMARY_LIMIT,
     EarningsService,
 )
 
@@ -41,13 +42,21 @@ EstimatesLimitQuery = Annotated[
     Query(description=f"Reported quarters to return, 1 to {MAX_LIMIT}.", examples=["2"]),
 ]
 
+SummaryLimitQuery = Annotated[
+    str,
+    Query(
+        description=f"Reported quarters to evaluate, 1 to {MAX_SUMMARY_LIMIT}.",
+        examples=["12"],
+    ),
+]
 
-def parse_limit(value: str, minimum: int = 1) -> int:
+
+def parse_limit(value: str, minimum: int = 1, maximum: int = MAX_LIMIT) -> int:
     text = value.strip()
-    if not text.isdigit() or not minimum <= int(text) <= MAX_LIMIT:
+    if not text.isdigit() or not minimum <= int(text) <= maximum:
         raise APIError(
             "INVALID_QUERY_PARAMETER",
-            f"limit must be an integer from {minimum} to {MAX_LIMIT}",
+            f"limit must be an integer from {minimum} to {maximum}",
             400,
             parameter="limit",
         )

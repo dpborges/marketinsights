@@ -129,6 +129,7 @@ POLICIES: dict[str, ExpiryPolicy] = {
     "EarningsService.get_yoy_growth_score": EndOfDayPolicy(),
     # One hour, regardless of the calendar, so actuals appear soon after a release.
     "EarningsService.get_actual_vs_estimates": FixedPolicy(ttl_seconds=3600),
+    "EarningsService.get_surprise_summary": EndOfDayPolicy(),
 }
 
 

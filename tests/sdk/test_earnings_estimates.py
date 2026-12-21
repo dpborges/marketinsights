@@ -5,10 +5,13 @@ from decimal import Decimal
 import pytest
 
 from mi_sdk.services.earnings_estimates import (
+    beat_streak,
     estimate_record,
     evaluate_metric,
     is_reported,
     overall_status,
+    surprise_pct,
+    surprise_summary,
     to_decimal,
 )
 
@@ -105,3 +108,94 @@ def test_estimate_record() -> None:
         "overallStatus": "doubleBeat",
         "lastUpdated": "2026-11-20",
     }
+
+
+# ---------- surprise summary ----------
+def quarter(
+    eps: tuple[str | None, str | None],
+    revenue: tuple[str | None, str | None],
+    day: str = "2026-11-17",
+) -> dict[str, object]:
+    def dec(value: str | None) -> Decimal | None:
+        return None if value is None else D(value)
+
+    return {
+        "date": day,
+        "epsActual": dec(eps[0]),
+        "epsEstimated": dec(eps[1]),
+        "revenueActual": dec(revenue[0]),
+        "revenueEstimated": dec(revenue[1]),
+    }
+
+
+@pytest.mark.parametrize(
+    ("actual", "estimated", "expected"),
+    [
+        (D("2.68"), D("2.49"), D("19") / D("2.49")),  # +7.63...%
+        (D("0.9"), D("1"), D("-10")),
+        (D("0.05"), D("-0.20"), D("125")),  # negative estimate: sign follows the beat
+        (D("1"), D("0"), None),
+        (None, D("1"), None),
+        (D("1"), None, None),
+    ],
+)
+def test_surprise_pct(
+    actual: Decimal | None, estimated: Decimal | None, expected: Decimal | None
+) -> None:
+    assert surprise_pct(actual, estimated) == expected
+
+
+@pytest.mark.parametrize(
+    ("quarters", "expected"),
+    [
+        ([("1.1", "1"), ("1.2", "1"), ("0.9", "1"), ("1.5", "1")], 2),  # miss ends it
+        ([("1.1", "1"), ("1", "1"), ("1.5", "1")], 1),  # in-line ends it
+        ([("1.1", "1"), ("1.2", None), ("1.5", "1")], 1),  # missing estimate ends it
+        ([("1.1", "1"), (None, "1")], 1),
+        ([("0.9", "1"), ("1.5", "1")], 0),
+        ([("1.1", "1"), ("1.2", "1")], 2),
+        ([], 0),
+    ],
+)
+def test_beat_streak(quarters: list[tuple[str | None, str | None]], expected: int) -> None:
+    rows = [quarter(eps, ("1", "1")) for eps in quarters]
+    assert beat_streak(rows, "epsActual", "epsEstimated") == expected
+
+
+def test_surprise_summary() -> None:
+    quarters = [
+        quarter(("2.68", "2.49"), ("115844000000", "109280400000"), "2026-11-17"),
+        quarter(("2.22", "2.09"), ("96221000000", "92212870000"), "2026-08-26"),
+        quarter(("1.00", "0"), ("90", "100"), "2026-05-28"),  # zero EPS estimate
+        quarter(("1.10", "1.00"), ("110", None), "2026-02-25"),
+    ]
+    assert surprise_summary(quarters) == {
+        "quartersEvaluated": 4,
+        "asOfDate": "2026-11-17",
+        "latestEpsSurprisePct": D("7.63"),
+        "latestRevenueSurprisePct": D("6.01"),
+        # Mean of unrounded 7.6305..., 6.2200..., 10 (zero estimate skipped).
+        "averageEpsSurprisePct": D("7.95"),
+        # Mean of 6.0067..., 4.3466..., -10 (missing estimate skipped).
+        "averageRevenueSurprisePct": D("0.12"),
+        "consecutiveEpsBeats": 4,  # a zero estimate still counts as a beat (1.00 > 0)
+        "epsBeatStreakCapped": True,
+        "consecutiveRevenueBeats": 2,  # 90 < 100 ends it
+        "revenueBeatStreakCapped": False,
+    }
+
+
+def test_surprise_summary_capped_streaks_and_rounding() -> None:
+    quarters = [quarter(("1.00005", "1"), ("101", "100"), f"2026-0{m}-01") for m in (9, 6, 3)]
+    result = surprise_summary(quarters)
+    assert result["latestEpsSurprisePct"] == D("0.01")  # 0.005% rounds half-up
+    assert (result["consecutiveEpsBeats"], result["epsBeatStreakCapped"]) == (3, True)
+    assert (result["consecutiveRevenueBeats"], result["revenueBeatStreakCapped"]) == (3, True)
+    assert result["averageRevenueSurprisePct"] == D("1.00")
+
+
+def test_surprise_summary_without_estimates() -> None:
+    result = surprise_summary([quarter(("1", None), ("1", None))])
+    assert result["latestEpsSurprisePct"] is None
+    assert result["averageEpsSurprisePct"] is None
+    assert (result["consecutiveEpsBeats"], result["epsBeatStreakCapped"]) == (0, False)

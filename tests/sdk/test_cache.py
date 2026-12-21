@@ -175,6 +175,7 @@ def test_registry_has_every_service() -> None:
         "EarningsService.get_quarterly_earnings_growth",
         "EarningsService.get_yoy_growth_score",
         "EarningsService.get_actual_vs_estimates",
+        "EarningsService.get_surprise_summary",
     }
     assert POLICIES["AnalystService"] == EndOfDayPolicy()
     assert POLICIES["CompanyService.get_profile"] == RollingPolicy(ttl_seconds=300)
@@ -186,6 +187,7 @@ def test_registry_has_every_service() -> None:
     assert POLICIES["EarningsService.get_quarterly_earnings_growth"] == EndOfDayPolicy()
     assert POLICIES["EarningsService.get_yoy_growth_score"] == EndOfDayPolicy()
     assert POLICIES["EarningsService.get_actual_vs_estimates"] == FixedPolicy(ttl_seconds=3600)
+    assert POLICIES["EarningsService.get_surprise_summary"] == EndOfDayPolicy()
 
 
 # ---------- keys and serialization ----------
@@ -496,3 +498,42 @@ async def test_actual_vs_estimates_share_one_cached_fetch_per_symbol() -> None:
     assert set(store.store) == {key}
     # Fixed one-hour policy: written 10:00 -> expires 11:00 the same day.
     assert store.expiry[key] == int(ny(2026, 12, 16, 11).timestamp())
+
+
+async def test_surprise_summary_cached_until_midnight_with_decimals_restored() -> None:
+    store = FakeCache()
+    adapter = AsyncMock(spec=EarningsAdapter)
+    adapter.get_earnings_reports.return_value = [
+        {
+            "date": "2026-11-19",
+            "epsActual": 1.3,
+            "epsEstimated": 1.25,
+            "revenueActual": 110,
+            "revenueEstimated": 100,
+        },
+        {
+            "date": "2026-08-19",
+            "epsActual": 1.0,
+            "epsEstimated": 1.25,
+            "revenueActual": 90,
+            "revenueEstimated": 100,
+        },
+    ]
+    service = EarningsService(adapter, cache=response_cache(store))
+    first = await service.get_surprise_summary("NVDA")
+    second = await service.get_surprise_summary("NVDA")
+    assert adapter.get_earnings_reports.await_count == 1
+    assert second == first
+    assert second["surpriseSummary"][0]["latestEpsSurprisePct"] == Decimal("4.00")
+    assert isinstance(second["surpriseSummary"][0]["averageEpsSurprisePct"], Decimal)
+    summary_key = make_key("earnings_surprise_summary", "v1", "NVDA", "12")
+    rows_key = make_key("earnings_actual_vs_estimates", "v1", "NVDA")
+    assert set(store.store) == {summary_key, rows_key}
+    # Summary: end of day (written 10:00 Wednesday -> Thursday 00:00); rows: 1 hour.
+    assert store.expiry[summary_key] == int(ny(2026, 12, 17).timestamp())
+    assert store.expiry[rows_key] == int(ny(2026, 12, 16, 11).timestamp())
+
+    # A different limit is a new summary key but reuses the cached rows.
+    await service.get_surprise_summary("NVDA", limit=1)
+    assert make_key("earnings_surprise_summary", "v1", "NVDA", "1") in store.store
+    assert adapter.get_earnings_reports.await_count == 1

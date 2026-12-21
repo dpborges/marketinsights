@@ -92,6 +92,29 @@ class EarningsEstimatesResponse(EarningsModel):
     summary: BatchSummary
 
 
+class EarningsSurpriseSummary(EarningsModel):
+    """Surprise % as Decimal percent strings ("7.63" = +7.63%); streaks count strict beats."""
+
+    symbol: str
+    limit: int
+    quarters_evaluated: int
+    as_of_date: str | None
+    latest_eps_surprise_pct: Decimal | None
+    latest_revenue_surprise_pct: Decimal | None
+    average_eps_surprise_pct: Decimal | None
+    average_revenue_surprise_pct: Decimal | None
+    consecutive_eps_beats: int
+    eps_beat_streak_capped: bool
+    consecutive_revenue_beats: int
+    revenue_beat_streak_capped: bool
+
+
+class EarningsSurpriseSummaryResponse(EarningsModel):
+    surprise_summary: list[EarningsSurpriseSummary]
+    errors: list[CompanyItemError]
+    summary: BatchSummary
+
+
 class EarningsFieldGroupsResponse(EarningsModel):
     anchor_fields: list[str]
     field_groups: dict[str, list[str]]

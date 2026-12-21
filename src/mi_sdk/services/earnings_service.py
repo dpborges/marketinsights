@@ -11,10 +11,16 @@ get_actual_vs_estimates(symbols, period="quarter", limit=4)
     -> per symbol {symbol, period, limit, quarters}: the last `limit` reported
     quarters (1-40) of actual vs. estimated EPS and revenue, with diffs,
     surprises and beat/miss statuses.
+get_surprise_summary(symbols, limit=12)
+    -> per symbol {symbol, limit, quartersEvaluated, asOfDate, latest/average
+    EPS and revenue surprise % (Decimal, 2 places), consecutive EPS/revenue
+    beats and streak-capped flags}, computed from get_actual_vs_estimates over
+    the last `limit` reported quarters (1-20).
 field_groups() -> the anchor fields and every named field group (no I/O).
 
 The data methods accept 1-10 symbols (fetched concurrently) and return
-{"earnings" | "earningsGrowth" | "actualVsEstimates": [...], "errors": [...], "summary": {...}}.
+{"earnings" | "earningsGrowth" | "actualVsEstimates" | "surpriseSummary": [...],
+"errors": [...], "summary": {...}}.
 """
 
 import math
@@ -26,7 +32,7 @@ from ..cache.helper import ResponseCache, make_key, run_cached
 from ..cache.policies import POLICIES
 from ..interfaces.adapters import EarningsAdapter
 from .batch_result_handler import collect_batch, normalize_symbols
-from .earnings_estimates import estimate_record, is_reported
+from .earnings_estimates import estimate_record, is_reported, surprise_summary
 from .earnings_growth_score import score_growth
 from .exceptions import MarketDataError
 
@@ -41,6 +47,14 @@ RATIO_PLACES = Decimal("0.0001")
 DEFAULT_ESTIMATE_LIMIT = 4
 # Room for MAX_LIMIT reported quarters plus the scheduled (unreported) rows FMP lists first.
 PROVIDER_ESTIMATE_LIMIT = 50
+DEFAULT_SUMMARY_LIMIT = 12
+MAX_SUMMARY_LIMIT = 20
+SUMMARY_PCT_FIELDS = (
+    "latestEpsSurprisePct",
+    "latestRevenueSurprisePct",
+    "averageEpsSurprisePct",
+    "averageRevenueSurprisePct",
+)
 
 GROWTH_FIELD_GROUPS: dict[str, tuple[str, ...]] = {
     "headline": (
@@ -104,10 +118,15 @@ def _parse_period(period: Any, allowed: Sequence[str]) -> str:
     return value
 
 
-def _parse_limit(limit: Any, minimum: int = 1) -> int:
-    if isinstance(limit, bool) or not isinstance(limit, int) or not minimum <= limit <= MAX_LIMIT:
-        raise _bad_request(f"limit must be an integer from {minimum} to {MAX_LIMIT}.")
+def _parse_limit(limit: Any, minimum: int = 1, maximum: int = MAX_LIMIT) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not minimum <= limit <= maximum:
+        raise _bad_request(f"limit must be an integer from {minimum} to {maximum}.")
     return limit
+
+
+def _decimal_or_none(value: Any) -> Decimal | None:
+    """Restore a cached Decimal (stored as a string)."""
+    return None if value is None else Decimal(str(value))
 
 
 def _ratio(value: Any) -> Decimal | None:
@@ -258,6 +277,49 @@ class EarningsService:
             fetch_rows,
             build,
         )
+
+    async def get_surprise_summary(
+        self,
+        symbols: str | list[str] | None = None,
+        limit: int = DEFAULT_SUMMARY_LIMIT,
+    ) -> dict[str, Any]:
+        """EPS/revenue surprise % (latest and average) and beat streaks per symbol.
+
+        Built on get_actual_vs_estimates over the last `limit` reported quarters
+        (1 to 20, default 12). A beat is strictly actual > estimated; an in-line
+        quarter or a missing value ends a streak. Summaries are cached until the
+        next midnight; the rows underneath keep their own cache.
+        """
+        limit = _parse_limit(limit, maximum=MAX_SUMMARY_LIMIT)
+        requested = normalize_symbols(symbols)
+
+        async def summarize(symbol: str) -> dict[str, Any]:
+            result = await self.get_actual_vs_estimates(symbol, limit=limit)
+            if result["errors"]:
+                error = result["errors"][0]
+                raise MarketDataError(error["message"], error["code"], retryable=error["retryable"])
+            quarters = result["actualVsEstimates"][0]["quarters"]
+            if not quarters:
+                raise MarketDataError(
+                    f"No reported earnings found for {symbol}.",
+                    "SYMBOL_NOT_FOUND",
+                    retryable=False,
+                )
+            return {"symbol": symbol, "limit": limit, **surprise_summary(quarters)}
+
+        result = await run_cached(
+            self._cache,
+            POLICIES["EarningsService.get_surprise_summary"],
+            requested,
+            lambda symbol: make_key("earnings_surprise_summary", "v1", symbol, str(limit)),
+            summarize,
+            lambda cached: collect_batch(requested, cached, "surpriseSummary"),
+        )
+        # Cache hits store Decimals as strings; restore them so callers always get Decimal.
+        for item in result["surpriseSummary"]:
+            for field in SUMMARY_PCT_FIELDS:
+                item[field] = _decimal_or_none(item.get(field))
+        return result
 
     async def _cached_rows(
         self,

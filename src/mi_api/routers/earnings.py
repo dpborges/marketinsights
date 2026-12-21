@@ -9,6 +9,10 @@ on exactly `limit` quarters (8 to 40, default 8).
 GET /api/v1/earnings/actual-vs-estimates?symbols=NVDA,IBM&limit=2 returns, per
 symbol, the last `limit` reported quarters (default 4, 1 to 40) of actual vs.
 estimated EPS and revenue with diffs, surprises and beat/miss statuses.
+GET /api/v1/earnings/surprise-summary?symbols=NVDA,IBM&limit=12 returns, per
+symbol, the latest and average EPS/revenue surprise % (2 places) and the
+consecutive EPS/revenue beat streaks over the last `limit` reported quarters
+(default 12, 1 to 20).
 GET /api/v1/earnings/field-groups lists the anchor fields and every field group.
 Item failures return HTTP 200; invalid queries return 400; operation-wide
 outages/timeouts return 503/504.
@@ -24,6 +28,7 @@ from mi_api.dependencies.earnings import (
     FieldsQuery,
     QuarterlyLimitQuery,
     ScoreLimitQuery,
+    SummaryLimitQuery,
     get_earnings_service,
     parse_fields,
     parse_limit,
@@ -32,12 +37,15 @@ from mi_api.schemas.company import CompanyOperationErrorResponse
 from mi_api.schemas.earnings import (
     EarningsEstimatesResponse,
     EarningsFieldGroupsResponse,
+    EarningsSurpriseSummaryResponse,
     QuarterlyEarningsResponse,
     YoyGrowthScoreResponse,
 )
 from mi_api.schemas.errors import ErrorEnvelope
 from mi_sdk.services.earnings_service import (
     DEFAULT_ESTIMATE_LIMIT,
+    DEFAULT_SUMMARY_LIMIT,
+    MAX_SUMMARY_LIMIT,
     MIN_SCORE_LIMIT,
     EarningsService,
 )
@@ -107,6 +115,23 @@ async def actual_vs_estimates(
         symbols, period="quarter", limit=parse_limit(limit)
     )
     return EarningsEstimatesResponse.model_validate(result)
+
+
+@router.get(
+    "/surprise-summary",
+    response_model=EarningsSurpriseSummaryResponse,
+    summary="Get EPS and revenue surprise % and beat streaks",
+)
+async def surprise_summary(
+    symbols: Annotated[list[str], Depends(get_company_symbols)],
+    service: Annotated[EarningsService, Depends(get_earnings_service)],
+    limit: SummaryLimitQuery = str(DEFAULT_SUMMARY_LIMIT),
+) -> EarningsSurpriseSummaryResponse:
+    """Return surprise percentages and consecutive beat streaks per symbol."""
+    result = await service.get_surprise_summary(
+        symbols, limit=parse_limit(limit, maximum=MAX_SUMMARY_LIMIT)
+    )
+    return EarningsSurpriseSummaryResponse.model_validate(result)
 
 
 @router.get(

@@ -1,76 +1,83 @@
-# Earnings estimates: actual vs. estimated EPS and revenue
+# Earnings surprise summary: `/earnings/surprise-summary` (built on `get_actual_vs_estimates`)
 
 ## Context
-The user wants a new route that compares actual EPS and revenue against analyst estimates. It is built on FMP `GET /stable/earnings?symbol=X&limit=N`, which returns one symbol's report rows (newest first) with `date`, `epsActual`, `epsEstimated`, `revenueActual`, `revenueEstimated` and `lastUpdated`. Future rows have null actuals.
+The user wants a new route that summarizes the actual-vs-estimates data. For each symbol it computes:
+- EPS surprise %
+- revenue surprise %
+- consecutive quarterly EPS beats
+- consecutive quarterly revenue beats
 
-The provider handles one symbol per call; the API takes 1–10 symbols, fetched in parallel through `collect_batch`.
-
-- `/earnings/estimates?symbols=NVDA,IBM&period=upcoming` returns the next scheduled report.
-- `/earnings/estimates?symbols=NVDA,IBM&period=quarter&limit=2` returns the last 2 reported quarters.
+Query: `symbols` (1–10) and `limit` (default 12, 1–20). Cache with `EndOfDayPolicy`. Keep the metadata `symbol`, `quartersEvaluated` and `asOfDate`, camelCase per namingstandards.md.
 
 User decisions:
-- `upcoming` returns the **next report only**.
-- Each quarter carries **diff, surprise and status** fields.
-- `period=quarter`: limit **defaults to 4**, allowed range **1–40**.
-- `period` **defaults to `upcoming`**.
-- Passing `limit` with `period=upcoming` returns 400.
+- **Reuse the SDK:** a new `EarningsService.get_surprise_summary` calls `get_actual_vs_estimates` and computes the metrics from its quarters. The computed summary is cached with `EndOfDayPolicy`; the rows underneath keep their own 1-hour cache.
+- Surprise % is given as the **latest quarter plus the average** over the quarters evaluated.
+- Surprise % is a **percent rounded half-up to 2 places** (`"7.63"` = +7.63%), computed as `(actual − estimated) / |estimated| × 100`.
+- `asOfDate` is the **newest reported quarter's date**.
+- A **boolean capped flag** is set when a streak runs through every quarter evaluated.
 
-## Provider: `src/mi_sdk/providers/fmp/fmp_earnings.py`
-- New method `get_earnings_reports(symbol, limit=50)`. It validates the symbol and requires limit to be 1–100, then calls `self._request("earnings", {"symbol", "limit"})`. It reuses the existing `_validate_symbol`, `_request` and error mapping.
-- Add the method to the `EarningsAdapter` Protocol in `src/mi_sdk/interfaces/adapters.py`.
-- Runner `fmp_earnings_run.py`: add a `METHODS` entry, an interactive prompt (`NVDA`, limit `50`), argument parsing (per-method defaults) and a header comment.
-- Tests in `tests/test_fmp_earnings.py` (mocked httpx): success, empty response, HTTP error, transport error, bad limit.
+Conventions from the user's notes:
+- `get_actual_vs_estimates` already filters to reported quarters and sorts them newest first.
+- A beat is strictly `actual > estimated`. An in-line quarter breaks the streak.
+- A missing estimate or actual ends the streak; it is not skipped.
+- A zero estimate gives a surprise % of `None`.
+
+## Pure logic: `src/mi_sdk/services/earnings_estimates.py`
+These functions work on the quarter records that `get_actual_vs_estimates` returns (`estimate_record` output, Decimal actuals and estimates). Add:
+- `surprise_pct(actual, estimated) -> Decimal | None`: `(actual − estimated) / |estimated| × 100`, kept unrounded internally. `None` if either side is missing or the estimate is 0.
+- `beat_streak(quarters, actual_key, estimated_key) -> int`: counts from the newest quarter while `actual > estimated`. It stops at the first miss, in-line quarter or missing value.
+- `surprise_summary(quarters) -> dict` returns:
+  - `quartersEvaluated`, `asOfDate` (`quarters[0]["date"]`);
+  - `latestEpsSurprisePct`, `latestRevenueSurprisePct`;
+  - `averageEpsSurprisePct`, `averageRevenueSurprisePct`: the mean of the unrounded per-quarter values, skipping `None`; `None` if there are none;
+  - `consecutiveEpsBeats` and `epsBeatStreakCapped` (`streak == quartersEvaluated`);
+  - `consecutiveRevenueBeats` and `revenueBeatStreakCapped`.
+  All percentages are rounded half-up to `0.01` only at output.
 
 ## SDK: `src/mi_sdk/services/earnings_service.py`
-**`get_earnings_estimates(symbols, period="upcoming", limit=None)`**
-- `period` must be `upcoming` or `quarter`; anything else is BAD_REQUEST.
-- With `upcoming`, a non-None `limit` is BAD_REQUEST ("limit requires period=quarter").
-- With `quarter`, `limit` defaults to 4 and must be 1–40 (reuse `_parse_limit`).
-- **Fetching:** one provider call per symbol with a fixed `PROVIDER_ESTIMATE_LIMIT = 50` (40 reported quarters plus room for the future rows FMP lists first). It is cached under one key per symbol, `make_key("earnings_estimates","v1",SYM)`, so the `upcoming` and `quarter` requests for a symbol share one fetch.
-  - Rows are validated and sorted the way `_rows` does it. Generalize `_rows` to take an adapter call, or add a sibling helper.
-  - An empty payload raises SYMBOL_NOT_FOUND.
-- **Selection** ("today" = today's date in America/New_York, from an injectable clock for tests):
-  - Reported rows have `epsActual` or `revenueActual` not null. `quarter` returns the newest `limit` of them.
-  - Upcoming rows have both actuals null and `date >= today`. `upcoming` returns the earliest one.
-  - A symbol with no upcoming row becomes a per-item error: `MarketDataError("No upcoming earnings for X", "SYMBOL_NOT_FOUND")`. It appears in `errors[]` and the rest of the batch still succeeds.
-- **Per-quarter record:**
-  - Fields: `date`, `epsActual`, `epsEstimated`, `epsDiff`, `epsSurprise`, `epsStatus`, `revenueActual`, `revenueEstimated`, `revenueDiff`, `revenueSurprise`, `revenueStatus`, `overallStatus`, `lastUpdated`.
-  - Values: EPS and revenue as `Decimal` from `Decimal(str(v))`. Diff = actual − estimated. Surprise = diff / |estimated| as a ratio quantized to 4 places half-up (same convention as the growth ratios), or None when the estimate is 0 or missing.
-  - Status: `beat`, `miss`, `meet`, or `pending` (either side missing).
-  - `overallStatus`: `doubleBeat`, `doubleMiss`, `split`, or `pending`.
-  - These go in a new pure module `src/mi_sdk/services/earnings_estimates.py` (`evaluate_metric`, `overall_status`, `estimate_record`).
-- **Response:** `{"estimates": [{symbol, period, limit (None for upcoming), quarters: [...]}], "errors", "summary"}`.
-- **Policy** in `cache/policies.py`: `"EarningsService.get_earnings_estimates": FixedPolicy(ttl_seconds=3600)`. With a one-hour TTL, the actuals show up within about an hour of a release, including after-hours releases, which EndOfDay or Rolling would hold until midnight or the next open. Add a row to `.claude/rules/caching.md`.
+**`get_surprise_summary(symbols, limit=12)`**
+- `limit` must be 1–20 (`DEFAULT_SUMMARY_LIMIT = 12`, `MAX_SUMMARY_LIMIT = 20`); anything else is BAD_REQUEST.
+- The per-symbol fetch calls `await self.get_actual_vs_estimates(symbol, limit=limit)`. That reuses its validation, its 1-hour row cache and its error translation.
+  - If the single-symbol result has an item error, re-raise it as `MarketDataError(message, code, retryable)` so it becomes this batch's item error. Operation-level errors (timeouts and outages) propagate as they already do.
+  - No reported quarters raises `MarketDataError("No reported earnings found for X", "SYMBOL_NOT_FOUND")`.
+  - Returns `{"symbol", "limit", **surprise_summary(quarters)}`.
+- Wrapped in `run_cached(..., POLICIES["EarningsService.get_surprise_summary"], key=make_key("earnings_surprise_summary","v1",SYM,str(limit)), fetch, lambda f: collect_batch(requested, f, "surpriseSummary"))`.
+- A cache hit stores Decimals as strings, so the percentage fields are restored to `Decimal` afterwards, as `CompanyService.get_price_quote` does (`company_service.py` ~line 140).
+- Policy in `cache/policies.py`: `"EarningsService.get_surprise_summary": EndOfDayPolicy()`.
+- Result: `{"surpriseSummary": [...], "errors", "summary"}`. Update the module docstring.
 
 ## API
-- `src/mi_api/dependencies/earnings.py`: `EstimatesPeriodQuery` (str, default `"upcoming"`, allowed `upcoming|quarter`) and an optional `EstimatesLimitQuery` (`str | None`). Invalid values raise `APIError("INVALID_QUERY_PARAMETER", …, 400, parameter=..., allowed_values=...)`. Reuse `parse_limit` and `get_earnings_service`.
-- `src/mi_api/routers/earnings.py`: `GET /earnings/estimates`, with `response_model=EarningsEstimatesResponse`, calling `service.get_earnings_estimates(...)`.
-- `src/mi_api/schemas/earnings.py`: `EarningsEstimateQuarter`, `EarningsEstimates`, `EarningsEstimatesResponse`, all on the camelCase `EarningsModel` base. Decimals serialize as JSON strings; status values are Literals.
+- `src/mi_api/dependencies/earnings.py`: `SummaryLimitQuery` (str, example "12", described as 1–20). Add a `maximum=MAX_LIMIT` parameter to `parse_limit`.
+- `src/mi_api/routers/earnings.py`: `GET /earnings/surprise-summary` takes `symbols` and `limit: SummaryLimitQuery = "12"`, then calls `service.get_surprise_summary(symbols, limit=parse_limit(limit, maximum=MAX_SUMMARY_LIMIT))`. Update the module docstring.
+- `src/mi_api/schemas/earnings.py`: `EarningsSurpriseSummary` has `symbol`, `limit`, `quarters_evaluated`, `as_of_date`, the four `*_surprise_pct` fields (`Decimal | None`, serialized as strings), two streak ints and two capped bools. `EarningsSurpriseSummaryResponse` has `surprise_summary`, `errors` and `summary`. Both use the camelCase `EarningsModel`.
+
+## Docs
+`.claude/rules/caching.md` and `.github/prompts/cache/build-redis-cache-v1.md`: add the policy row for `earnings/surprise-summary` (`EndOfDayPolicy`) and note the summary key `mi:earnings_surprise_summary:v1:{SYMBOL}:{LIMIT}` (computed per symbol and limit, over the 1-hour actual-vs-estimates rows).
 
 ## Tests
-- `tests/sdk/test_earnings_estimates.py` covers the pure logic:
-  - beat, miss, meet, pending;
-  - a negative estimate (surprise sign uses |estimate|);
-  - estimate of 0 → surprise None;
-  - all the overall statuses.
+- `tests/sdk/test_earnings_estimates.py`:
+  - `surprise_pct`: beat, miss, negative estimate, zero estimate, missing value;
+  - `beat_streak`: stops on a miss, an in-line quarter or a missing estimate;
+  - `surprise_summary`: rounding, averages that skip `None`, capped flags, `asOfDate`, fewer quarters than `limit`.
 - `tests/sdk/test_earnings_service.py`:
-  - `upcoming` picks the earliest future row and skips past rows that have null actuals;
-  - `quarter` defaults to 4 and slices `limit`;
-  - limit with upcoming → BAD_REQUEST, plus a bad period and limit values 0 and 41;
-  - no upcoming row → per-item error;
-  - the provider is called with 50.
-- `tests/sdk/test_cache.py`: `upcoming` followed by `quarter` for the same symbol → one provider fetch; the FixedPolicy expiry.
+  - default limit 12 → `get_earnings_reports` is called through `get_actual_vs_estimates`, and scheduled rows are excluded;
+  - limit 0, 21 and `True` → BAD_REQUEST;
+  - no reported quarters or an empty payload → item error; provider outage raises.
+- `tests/sdk/test_cache.py`:
+  - the registry has the new key with `EndOfDayPolicy`;
+  - a second call for the same symbol and limit makes no provider fetch and returns Decimals;
+  - a different limit is a new summary key but reuses the 1-hour row key;
+  - expiry is the next midnight.
 - `tests/api/test_earnings.py`:
-  - defaults (`period=upcoming`, `limit=None`); `period=quarter&limit=2` is passed through;
-  - `limit` with `upcoming` → 400; a bad period → 400;
-  - string decimals in the JSON; 503/504 mapping;
-  - OpenAPI params and defaults.
+  - `limit=12` is passed through by default; the camelCase keys and string percentages are correct;
+  - limit 0/21/"x" → 400;
+  - 503/504 mapping;
+  - OpenAPI params `{symbols, limit: "12"}`.
 
 ## Verification
-- `uv run pytest --no-cov -q`; ruff format/check on the changed files only; mypy on the earnings files.
-- Optionally run the live runner via `/fmp-adapter-run earnings get_earnings_reports NVDA` (I'll ask first) to confirm the row shape.
-- Dev stack curls (these hit FMP):
-  - `/api/v1/earnings/estimates?symbols=NVDA,IBM`: one upcoming quarter each, actuals null, status `pending`.
-  - `/api/v1/earnings/estimates?symbols=NVDA,IBM&period=quarter&limit=2`: 2 reported quarters with diff, surprise and status.
-  - `...&period=upcoming&limit=2` → 400.
+- `uv run pytest --no-cov -q`; ruff format/check on the changed files; mypy (`MYPYPATH=src`) on the earnings files.
+- Dev stack (these calls hit FMP):
+  - `curl '/api/v1/earnings/surprise-summary?symbols=NVDA,IBM'`: `quartersEvaluated` 12; `asOfDate` is the latest reported date; latest percentages equal `/actual-vs-estimates?limit=1` surprise ratios × 100.
+  - `limit=20` works; `limit=21` → 400.
+  - Redis has `mi:earnings_surprise_summary:v1:NVDA:12` with a TTL to midnight, plus `mi:earnings_actual_vs_estimates:v1:NVDA`.
 - Nothing is committed.

@@ -82,8 +82,25 @@ def service() -> AsyncMock:
         ],
         key="actualVsEstimates",
     )
+    source.get_surprise_summary.side_effect = lambda symbols, limit: batch(
+        [{"symbol": symbol, **SURPRISE_SUMMARY, "limit": limit} for symbol in symbols],
+        key="surpriseSummary",
+    )
     return source
 
+
+SURPRISE_SUMMARY = {
+    "quartersEvaluated": 12,
+    "asOfDate": "2026-11-17",
+    "latestEpsSurprisePct": Decimal("7.63"),
+    "latestRevenueSurprisePct": Decimal("6.01"),
+    "averageEpsSurprisePct": Decimal("5.10"),
+    "averageRevenueSurprisePct": None,
+    "consecutiveEpsBeats": 12,
+    "epsBeatStreakCapped": True,
+    "consecutiveRevenueBeats": 9,
+    "revenueBeatStreakCapped": False,
+}
 
 ESTIMATE_QUARTER = {
     "date": "2026-11-19",
@@ -348,4 +365,68 @@ async def test_actual_vs_estimates_openapi_params(client: httpx.AsyncClient) -> 
     assert {p["name"]: p["schema"].get("default") for p in params} == {
         "symbols": None,
         "limit": "4",
+    }
+
+
+# ---------- /earnings/surprise-summary ----------
+SURPRISE = "/api/v1/earnings/surprise-summary"
+
+
+async def test_surprise_summary_defaults(client: httpx.AsyncClient, service: AsyncMock) -> None:
+    response = await client.get(SURPRISE, params={"symbols": "nvda,IBM"})
+    assert response.status_code == 200
+    service.get_surprise_summary.assert_awaited_once_with(["NVDA", "IBM"], limit=12)
+    payload = response.json()
+    assert list(payload) == ["surpriseSummary", "errors", "summary"]
+    assert payload["surpriseSummary"][0] == {
+        "symbol": "NVDA",
+        "limit": 12,
+        "quartersEvaluated": 12,
+        "asOfDate": "2026-11-17",
+        "latestEpsSurprisePct": "7.63",
+        "latestRevenueSurprisePct": "6.01",
+        "averageEpsSurprisePct": "5.10",
+        "averageRevenueSurprisePct": None,
+        "consecutiveEpsBeats": 12,
+        "epsBeatStreakCapped": True,
+        "consecutiveRevenueBeats": 9,
+        "revenueBeatStreakCapped": False,
+    }
+
+
+async def test_surprise_summary_limit(client: httpx.AsyncClient, service: AsyncMock) -> None:
+    response = await client.get(SURPRISE, params={"symbols": "NVDA", "limit": "20"})
+    assert response.status_code == 200
+    service.get_surprise_summary.assert_awaited_once_with(["NVDA"], limit=20)
+
+
+@pytest.mark.parametrize("limit", ["0", "21", "x", ""])
+async def test_surprise_summary_invalid_limit(
+    client: httpx.AsyncClient, service: AsyncMock, limit: str
+) -> None:
+    response = await client.get(SURPRISE, params={"symbols": "NVDA", "limit": limit})
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert (error["code"], error["parameter"]) == ("INVALID_QUERY_PARAMETER", "limit")
+    assert "1 to 20" in error["message"]
+    service.get_surprise_summary.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("code", "status"), [("PROVIDER_UNAVAILABLE", 503), ("PROVIDER_TIMEOUT", 504)]
+)
+async def test_surprise_summary_operation_errors(
+    client: httpx.AsyncClient, service: AsyncMock, code: str, status: int
+) -> None:
+    service.get_surprise_summary.side_effect = MarketDataError("down", code, retryable=True)
+    response = await client.get(SURPRISE, params={"symbols": "NVDA"})
+    assert response.status_code == status
+
+
+async def test_surprise_summary_openapi_params(client: httpx.AsyncClient) -> None:
+    spec = (await client.get("/openapi.json")).json()
+    params = spec["paths"][SURPRISE]["get"]["parameters"]
+    assert {p["name"]: p["schema"].get("default") for p in params} == {
+        "symbols": None,
+        "limit": "12",
     }

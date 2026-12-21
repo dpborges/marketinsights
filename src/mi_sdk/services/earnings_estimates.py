@@ -86,3 +86,64 @@ def estimate_record(row: dict[str, Any]) -> dict[str, Any]:
         "overallStatus": overall_status(eps_status, revenue_status),
         "lastUpdated": row.get("lastUpdated"),
     }
+
+
+# ---------- surprise summary over quarter records (estimate_record output) ----------
+PCT_PLACES = Decimal("0.01")
+HUNDRED = Decimal(100)
+
+
+def surprise_pct(actual: Decimal | None, estimated: Decimal | None) -> Decimal | None:
+    """(actual - estimated) / |estimated| x 100, unrounded; None if missing or zero estimate."""
+    if actual is None or estimated is None or estimated == 0:
+        return None
+    return (actual - estimated) / abs(estimated) * HUNDRED
+
+
+def _round_pct(value: Decimal | None) -> Decimal | None:
+    return None if value is None else value.quantize(PCT_PLACES, rounding=ROUND_HALF_UP)
+
+
+def beat_streak(quarters: list[dict[str, Any]], actual_key: str, estimated_key: str) -> int:
+    """Consecutive beats from the newest quarter: strictly actual > estimated.
+
+    An in-line or missed quarter, or a missing actual/estimate, ends the streak.
+    """
+    streak = 0
+    for quarter in quarters:
+        actual, estimated = quarter.get(actual_key), quarter.get(estimated_key)
+        if actual is None or estimated is None or not actual > estimated:
+            break
+        streak += 1
+    return streak
+
+
+def _average(values: list[Decimal | None]) -> Decimal | None:
+    present = [value for value in values if value is not None]
+    return sum(present, Decimal(0)) / len(present) if present else None
+
+
+def surprise_summary(quarters: list[dict[str, Any]]) -> dict[str, Any]:
+    """Surprise % (latest and average) and beat streaks for reported quarters, newest first.
+
+    Percentages are Decimal, rounded half-up to 2 places only at output
+    ("7.63" = +7.63%). A streak is capped when it spans every quarter evaluated,
+    so the real streak may be longer.
+    """
+    eps = [surprise_pct(q.get("epsActual"), q.get("epsEstimated")) for q in quarters]
+    revenue = [surprise_pct(q.get("revenueActual"), q.get("revenueEstimated")) for q in quarters]
+    evaluated = len(quarters)
+    eps_streak = beat_streak(quarters, "epsActual", "epsEstimated")
+    revenue_streak = beat_streak(quarters, "revenueActual", "revenueEstimated")
+    return {
+        "quartersEvaluated": evaluated,
+        "asOfDate": quarters[0].get("date") if quarters else None,
+        "latestEpsSurprisePct": _round_pct(eps[0] if eps else None),
+        "latestRevenueSurprisePct": _round_pct(revenue[0] if revenue else None),
+        "averageEpsSurprisePct": _round_pct(_average(eps)),
+        "averageRevenueSurprisePct": _round_pct(_average(revenue)),
+        "consecutiveEpsBeats": eps_streak,
+        "epsBeatStreakCapped": evaluated > 0 and eps_streak == evaluated,
+        "consecutiveRevenueBeats": revenue_streak,
+        "revenueBeatStreakCapped": evaluated > 0 and revenue_streak == evaluated,
+    }
