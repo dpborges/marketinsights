@@ -74,3 +74,7 @@ class TechnicalAdapter(Protocol):
     async def get_adjusted_prices(self, symbol: str, from_date: str, to_date: str) -> Any:
         """Return dividend-adjusted daily rows (date, adjClose, ...), newest first, or []."""
         ...
+
+    async def get_daily_prices(self, symbol: str, from_date: str, to_date: str) -> Any:
+        """Return daily OHLCV rows (date, close, volume, ...), newest first, or []."""
+        ...

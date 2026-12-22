@@ -8,12 +8,13 @@ surprises as Decimal ratios (4 places, diff / |estimate|).
 """
 
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from mi_api.schemas.company import BatchSummary, CompanyItemError
+from mi_api.schemas.views import LlmEnvelope, LlmModel
 
 
 class EarningsModel(BaseModel):
@@ -118,3 +119,71 @@ class EarningsSurpriseSummaryResponse(EarningsModel):
 class EarningsFieldGroupsResponse(EarningsModel):
     anchor_fields: list[str]
     field_groups: dict[str, list[str]]
+
+
+# ---------- view=llm ----------
+class QuarterlyEarningsLlm(LlmModel):
+    symbol: str
+    interpretation: str
+    currency: str | None
+    # Rows keep dynamic growth keys (one per requested field), e.g. revenueGrowthPct.
+    quarters: list[dict[str, Any]]
+
+
+class QuarterlyEarningsLlmResponse(LlmEnvelope):
+    earnings: list[QuarterlyEarningsLlm]
+
+
+class YoyGrowthScoreLlm(LlmModel):
+    symbol: str
+    band: str | None
+    score: float | None
+    revenue_trend: str | None
+    interpretation: str
+    latest_quarter_date: str | None
+    quarters_scored: int | None
+
+
+class YoyGrowthScoreLlmResponse(LlmEnvelope):
+    earnings_growth: list[YoyGrowthScoreLlm]
+
+
+class SurpriseSummaryLlm(LlmModel):
+    symbol: str
+    interpretation: str
+    latest_report_date: str | None
+    quarters_evaluated: int
+    latest_eps_surprise_pct: float | None
+    latest_revenue_surprise_pct: float | None
+    average_eps_surprise_pct: float | None
+    average_revenue_surprise_pct: float | None
+    consecutive_eps_beats: int | None
+    eps_streak_capped: bool | None
+    consecutive_revenue_beats: int | None
+    revenue_streak_capped: bool | None
+
+
+class EarningsSurpriseSummaryLlmResponse(LlmEnvelope):
+    surprise_summary: list[SurpriseSummaryLlm]
+
+
+class EstimateQuarterLlm(LlmModel):
+    date: str | None
+    overall_status: str | None
+    eps_actual: float | None
+    eps_estimated: float | None
+    eps_surprise_pct: float | None
+    revenue_actual_b: float | None
+    revenue_estimated_b: float | None
+    revenue_surprise_pct: float | None
+
+
+class ActualVsEstimatesLlm(LlmModel):
+    symbol: str
+    beats: str
+    interpretation: str
+    quarters: list[EstimateQuarterLlm]
+
+
+class EarningsEstimatesLlmResponse(LlmEnvelope):
+    actual_vs_estimates: list[ActualVsEstimatesLlm]

@@ -40,6 +40,30 @@ class FMPTechnicalAdapter:
         `date`, `adjOpen`, `adjHigh`, `adjLow`, `adjClose` and `volume`.
         """
         symbol = self._validate_symbol(symbol)
+        from_date, to_date = self._validate_dates(from_date, to_date)
+        return await self._request(
+            "historical-price-eod/dividend-adjusted",
+            {"symbol": symbol, "from": from_date, "to": to_date},
+        )
+
+    async def get_daily_prices(
+        self, symbol: str, from_date: str | None = None, to_date: str | None = None
+    ) -> Any:
+        """Return raw daily OHLCV rows (newest first) from historical-price-eod/full.
+
+        Both dates are required in YYYY-MM-DD format, inclusive. Rows carry
+        `date`, `open`, `high`, `low`, `close`, `volume`, `change`,
+        `changePercent` and `vwap`; prices are not dividend-adjusted.
+        """
+        symbol = self._validate_symbol(symbol)
+        from_date, to_date = self._validate_dates(from_date, to_date)
+        return await self._request(
+            "historical-price-eod/full",
+            {"symbol": symbol, "from": from_date, "to": to_date},
+        )
+
+    @staticmethod
+    def _validate_dates(from_date: str | None, to_date: str | None) -> tuple[str, str]:
         for value in (from_date, to_date):
             if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
                 raise ProviderError(
@@ -62,10 +86,7 @@ class FMPTechnicalAdapter:
                 provider="FMP",
                 error_code="BAD_REQUEST",
             )
-        return await self._request(
-            "historical-price-eod/dividend-adjusted",
-            {"symbol": symbol, "from": from_date, "to": to_date},
-        )
+        return from_date, to_date
 
     @staticmethod
     def _validate_symbol(symbol: str) -> str:

@@ -53,7 +53,10 @@ class SectorLeadershipService:
     ) -> dict[str, Any]:
         """Return leadership; periods must contain exactly 2W, 1M, and 3M.
 
-        Output ranks, returnRank, and outperformedBenchmark refer to 1M.
+        Output ranks, returnRank, and outperformedBenchmark refer to 1M. Each
+        leader also carries `evidence` (rank, ranked count, excess and total
+        return per period), and the result carries `topN` and
+        `rankedSectorCount`; the API's standard model leaves these out.
         Only established and emerging leaders support entry. SDK exceptions
         propagate unchanged; partial summary errors are retained in the response.
         """
@@ -145,6 +148,20 @@ class SectorLeadershipService:
                         in {"strong_established_leader", "emerging_leader"},
                         "reason": f"Relative strength ranks ({positions}); top {top_n} cutoff.",
                     },
+                    # Per-period evidence for views (ignored by the standard response model).
+                    "evidence": {
+                        period: {
+                            "relativeStrengthRank": ranks[period][symbol],
+                            "rankedCount": len(ranks[period]),
+                            "excessReturnPct": (
+                                period_data[symbol][period].get("relativeStrength") or {}
+                            ).get("excessReturnPct"),
+                            "returnPct": (period_data[symbol][period].get("performance") or {}).get(
+                                "returnPct"
+                            ),
+                        }
+                        for period in LEADERSHIP_PERIODS
+                    },
                 }
             )
         requested_count = summary["requestedSectorCount"]
@@ -156,4 +173,7 @@ class SectorLeadershipService:
             "failedSectorCount": requested_count - len(complete),
             "sectors": result_sectors,
             "errors": errors,
+            # For views; not part of the standard response model.
+            "topN": top_n,
+            "rankedSectorCount": len(complete),
         }

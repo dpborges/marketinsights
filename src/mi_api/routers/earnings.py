@@ -33,15 +33,21 @@ from mi_api.dependencies.earnings import (
     parse_fields,
     parse_limit,
 )
+from mi_api.dependencies.views import get_response_view
 from mi_api.schemas.company import CompanyOperationErrorResponse
 from mi_api.schemas.earnings import (
+    EarningsEstimatesLlmResponse,
     EarningsEstimatesResponse,
     EarningsFieldGroupsResponse,
+    EarningsSurpriseSummaryLlmResponse,
     EarningsSurpriseSummaryResponse,
+    QuarterlyEarningsLlmResponse,
     QuarterlyEarningsResponse,
+    YoyGrowthScoreLlmResponse,
     YoyGrowthScoreResponse,
 )
 from mi_api.schemas.errors import ErrorEnvelope
+from mi_sdk.domain.response_view import ResponseView
 from mi_sdk.services.earnings_service import (
     DEFAULT_ESTIMATE_LIMIT,
     DEFAULT_SUMMARY_LIMIT,
@@ -49,6 +55,7 @@ from mi_sdk.services.earnings_service import (
     MIN_SCORE_LIMIT,
     EarningsService,
 )
+from mi_sdk.views import earnings as earnings_view
 
 router = APIRouter(
     prefix="/earnings",
@@ -66,7 +73,7 @@ router = APIRouter(
 
 @router.get(
     "/quarterly",
-    response_model=QuarterlyEarningsResponse,
+    response_model=QuarterlyEarningsResponse | QuarterlyEarningsLlmResponse,
     summary="Get quarterly income-statement growth by field group",
 )
 async def quarterly_earnings(
@@ -74,64 +81,90 @@ async def quarterly_earnings(
     service: Annotated[EarningsService, Depends(get_earnings_service)],
     limit: QuarterlyLimitQuery = "4",
     fields: FieldsQuery = "headline",
-) -> QuarterlyEarningsResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> QuarterlyEarningsResponse | QuarterlyEarningsLlmResponse:
     """Return anchor fields plus the requested growth field groups per quarter."""
     result = await service.get_quarterly_earnings_growth(
         symbols, period="quarter", limit=parse_limit(limit), fields=parse_fields(fields)
     )
-    return QuarterlyEarningsResponse.model_validate(result)
+    standard = QuarterlyEarningsResponse.model_validate(result)
+    if view is ResponseView.LLM:
+        return QuarterlyEarningsLlmResponse.model_validate(
+            earnings_view.to_llm_quarterly(standard.model_dump(mode="json", by_alias=True))
+        )
+    return standard
 
 
 @router.get(
     "/yoy-growth-score",
-    response_model=YoyGrowthScoreResponse,
+    response_model=YoyGrowthScoreResponse | YoyGrowthScoreLlmResponse,
     summary="Get the year-over-year growth score",
 )
 async def yoy_growth_score(
     symbols: Annotated[list[str], Depends(get_company_symbols)],
     service: Annotated[EarningsService, Depends(get_earnings_service)],
     limit: ScoreLimitQuery = str(MIN_SCORE_LIMIT),
-) -> YoyGrowthScoreResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> YoyGrowthScoreResponse | YoyGrowthScoreLlmResponse:
     """Return the growth score band, value and revenue trend per symbol."""
     result = await service.get_yoy_growth_score(
         symbols,
         limit=parse_limit(limit, minimum=MIN_SCORE_LIMIT),
     )
-    return YoyGrowthScoreResponse.model_validate(result)
+    standard = YoyGrowthScoreResponse.model_validate(result)
+    if view is ResponseView.LLM:
+        return YoyGrowthScoreLlmResponse.model_validate(
+            earnings_view.to_llm_yoy_score(standard.model_dump(mode="json", by_alias=True))
+        )
+    return standard
 
 
 @router.get(
     "/actual-vs-estimates",
-    response_model=EarningsEstimatesResponse,
+    response_model=EarningsEstimatesResponse | EarningsEstimatesLlmResponse,
     summary="Get actual vs. estimated EPS and revenue for recent quarters",
 )
 async def actual_vs_estimates(
     symbols: Annotated[list[str], Depends(get_company_symbols)],
     service: Annotated[EarningsService, Depends(get_earnings_service)],
     limit: EstimatesLimitQuery = str(DEFAULT_ESTIMATE_LIMIT),
-) -> EarningsEstimatesResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> EarningsEstimatesResponse | EarningsEstimatesLlmResponse:
     """Return the last `limit` reported quarters' actuals vs. estimates per symbol."""
     result = await service.get_actual_vs_estimates(
         symbols, period="quarter", limit=parse_limit(limit)
     )
-    return EarningsEstimatesResponse.model_validate(result)
+    standard = EarningsEstimatesResponse.model_validate(result)
+    if view is ResponseView.LLM:
+        return EarningsEstimatesLlmResponse.model_validate(
+            earnings_view.to_llm_actual_vs_estimates(
+                standard.model_dump(mode="json", by_alias=True)
+            )
+        )
+    return standard
 
 
 @router.get(
     "/surprise-summary",
-    response_model=EarningsSurpriseSummaryResponse,
+    response_model=EarningsSurpriseSummaryResponse | EarningsSurpriseSummaryLlmResponse,
     summary="Get EPS and revenue surprise % and beat streaks",
 )
 async def surprise_summary(
     symbols: Annotated[list[str], Depends(get_company_symbols)],
     service: Annotated[EarningsService, Depends(get_earnings_service)],
     limit: SummaryLimitQuery = str(DEFAULT_SUMMARY_LIMIT),
-) -> EarningsSurpriseSummaryResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> EarningsSurpriseSummaryResponse | EarningsSurpriseSummaryLlmResponse:
     """Return surprise percentages and consecutive beat streaks per symbol."""
     result = await service.get_surprise_summary(
         symbols, limit=parse_limit(limit, maximum=MAX_SUMMARY_LIMIT)
     )
-    return EarningsSurpriseSummaryResponse.model_validate(result)
+    standard = EarningsSurpriseSummaryResponse.model_validate(result)
+    if view is ResponseView.LLM:
+        return EarningsSurpriseSummaryLlmResponse.model_validate(
+            earnings_view.to_llm_surprise_summary(standard.model_dump(mode="json", by_alias=True))
+        )
+    return standard
 
 
 @router.get(

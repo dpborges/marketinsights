@@ -2,6 +2,7 @@
 # Run from the repository root in PowerShell:
 # $env:PYTHONPATH = 'src'; ./.venv/Scripts/python.exe -m mi_sdk.providers.fmp.fmp_technical_run
 # Append get_adjusted_prices NVDA 2026-11-01 2026-12-19 for a non-interactive request.
+# Or append get_daily_prices NVDA 2026-06-01 2026-12-18.
 # Run from the repository root using gitbash:
 # PYTHONPATH=src ./.venv/Scripts/python.exe -m mi_sdk.providers.fmp.fmp_technical_run
 # Same appended arguments, e.g. get_adjusted_prices SPY 2026-11-01 2026-12-19.
@@ -20,12 +21,19 @@ METHODS = {
         "Dividend-adjusted daily prices; parameters: SYMBOL FROM_DATE TO_DATE "
         "(e.g. NVDA 2026-11-01 2026-12-19)"
     ),
+    "get_daily_prices": (
+        "Daily OHLCV with volume (not dividend-adjusted); parameters: SYMBOL FROM_DATE TO_DATE "
+        "(e.g. NVDA 2026-06-01 2026-12-18)"
+    ),
 }
 
 
 async def _run(method: str, parameters: list[str]) -> None:
     adapter = FMPTechnicalAdapter()
-    result = await adapter.get_adjusted_prices(*parameters)
+    if method == "get_daily_prices":
+        result = await adapter.get_daily_prices(*parameters)
+    else:
+        result = await adapter.get_adjusted_prices(*parameters)
     print(json.dumps({"data": result, "error": {}}, indent=2))
 
 
@@ -46,8 +54,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if len(args) == 1:
             args.append(input("Symbol (e.g. NVDA): ").strip())
-            args.append(input("from_date (YYYY-MM-DD, e.g. 2026-11-01): ").strip())
-            args.append(input("to_date (YYYY-MM-DD, e.g. 2026-12-19): ").strip())
+            args.append(input("from_date (YYYY-MM-DD, e.g. 2026-06-01): ").strip())
+            args.append(input("to_date (YYYY-MM-DD, e.g. 2026-12-18): ").strip())
         if len(args) != 4:
             raise ProviderError(
                 f"Expected parameters for {args[0]}: {METHODS[args[0]]}",

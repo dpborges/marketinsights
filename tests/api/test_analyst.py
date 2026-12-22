@@ -166,3 +166,40 @@ def test_factory_configures_adapter() -> None:
     settings.providers.fmp_api_key = None
     with pytest.raises(ConfigurationError):
         ServiceFactory(settings).create_analyst_service()
+
+
+VIEW_ROUTES = [
+    ("/api/v1/analyst/consensus", {"symbols": "NVDA,MSFT"}, "consensus"),
+    ("/api/v1/analyst/targets", {"symbols": "NVDA"}, "priceTargets"),
+]
+
+
+# ---------- view=standard|llm (shared ResponseView) ----------
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_standard_unchanged_and_llm(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    default = await client.get(path, params=params)
+    standard = await client.get(path, params={**params, "view": "standard"})
+    assert default.status_code == standard.status_code == 200
+    assert default.json() == standard.json()
+    assert default.json().get("view") in (None, "standard")  # volume-analysis labels it
+
+    llm = await client.get(path, params={**params, "view": "llm"})
+    assert llm.status_code == 200
+    body = llm.json()
+    assert body["view"] == "llm" and isinstance(body["definitions"], dict)
+    assert body[records_key], body
+    assert all("interpretation" in record or "horizons" in record for record in body[records_key])
+    assert "summary" not in body
+
+    assert (await client.get(path, params={**params, "view": "xml"})).status_code == 422
+
+
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_listed_in_openapi(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    operation = (await client.get("/openapi.json")).json()["paths"][path]["get"]
+    view = next(p for p in operation["parameters"] if p["name"] == "view")
+    assert view["schema"]["default"] == "standard"

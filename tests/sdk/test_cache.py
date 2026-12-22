@@ -178,6 +178,8 @@ def test_registry_has_every_service() -> None:
         "EarningsService.get_actual_vs_estimates",
         "EarningsService.get_surprise_summary",
         "TechnicalService.get_relative_strength",
+        "TechnicalService.get_volume_analysis",
+        "TechnicalService.get_rsi",
     }
     assert POLICIES["AnalystService"] == EndOfDayPolicy()
     assert POLICIES["CompanyService.get_profile"] == RollingPolicy(ttl_seconds=300)
@@ -191,6 +193,8 @@ def test_registry_has_every_service() -> None:
     assert POLICIES["EarningsService.get_actual_vs_estimates"] == FixedPolicy(ttl_seconds=3600)
     assert POLICIES["EarningsService.get_surprise_summary"] == EndOfDayPolicy()
     assert POLICIES["TechnicalService.get_relative_strength"] == EndOfDayPolicy()
+    assert POLICIES["TechnicalService.get_volume_analysis"] == EndOfDayPolicy()
+    assert POLICIES["TechnicalService.get_rsi"] == EndOfDayPolicy()
 
 
 # ---------- keys and serialization ----------
@@ -595,3 +599,60 @@ async def test_technical_closes_cached_per_symbol_and_benchmark_shared() -> None
     ]
     assert second["relativeStrength"][0] == first["relativeStrength"][0]  # hit == fresh
     assert isinstance(second["benchmark"]["periods"][0]["endPrice"], Decimal)
+
+
+async def test_volume_rows_cached_per_symbol_and_errors_not_cached() -> None:
+    from mi_sdk.services.technical_service import TechnicalService, window_days
+
+    def rows(count: int) -> list[dict[str, Any]]:
+        return [
+            {"date": r["date"], "close": 10.0, "volume": 1000} for r in _technical_rows(count, 10.0)
+        ]
+
+    data: dict[str, Any] = {"NVDA": rows(80), "MSFT": rows(80), "BAD": []}
+    adapter = MagicMock()
+    adapter.get_daily_prices = AsyncMock(side_effect=lambda symbol, f, t: data[symbol])
+    store = FakeCache()
+    service = TechnicalService(adapter, cache=response_cache(store), clock=lambda: NOW)
+
+    first = await service.get_volume_analysis(["NVDA", "BAD"], periods="1W", baseline_days=20)
+    days = window_days(["1W"], 20)
+    assert set(store.store) == {f"mi:technical_daily_volume:v1:NVDA:{days}:2026-12-16"}
+    assert first["errors"][0]["code"] == "SYMBOL_NOT_FOUND"
+
+    second = await service.get_volume_analysis(
+        ["NVDA", "MSFT", "BAD"], periods="1W", baseline_days=20
+    )
+    assert [c.args[0] for c in adapter.get_daily_prices.await_args_list] == [
+        "NVDA",
+        "BAD",
+        "MSFT",
+        "BAD",
+    ]
+    assert second["volumeAnalysis"][0] == first["volumeAnalysis"][0]  # hit == fresh
+
+
+async def test_rsi_closes_cached_per_cutoff_and_shared_by_periods() -> None:
+    from datetime import datetime
+
+    from mi_sdk.cache.calendar import MARKET_TZ
+    from mi_sdk.services.technical_service import TechnicalService
+
+    data: dict[str, Any] = {"NVDA": _technical_rows(60, 100.0), "BAD": []}
+    adapter = MagicMock()
+    adapter.get_adjusted_prices = AsyncMock(side_effect=lambda symbol, f, t: data[symbol])
+    store = FakeCache()
+    clock = {"now": datetime(2026, 12, 16, 10, 0, tzinfo=MARKET_TZ)}
+    service = TechnicalService(adapter, cache=response_cache(store), clock=lambda: clock["now"])
+
+    first = await service.get_rsi(["NVDA", "BAD"], period_length=14)
+    nine = await service.get_rsi(["NVDA"], period_length=9)
+    assert set(store.store) == {"mi:technical_rsi_closes:v1:NVDA:392:2026-12-15"}
+    assert first["errors"][0]["code"] == "SYMBOL_NOT_FOUND"
+    assert nine["periodLength"] == 9
+    assert [c.args[0] for c in adapter.get_adjusted_prices.await_args_list] == ["NVDA", "BAD"]
+
+    clock["now"] = datetime(2026, 12, 16, 16, 30, tzinfo=MARKET_TZ)
+    await service.get_rsi(["NVDA"])
+    assert "mi:technical_rsi_closes:v1:NVDA:392:2026-12-16" in store.store
+    assert adapter.get_adjusted_prices.await_args_list[-1].args[2] == "2026-12-16"

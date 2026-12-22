@@ -40,7 +40,7 @@ FastAPI service that normalizes market data from multiple vendors (FMP, AlphaVan
 - `src/mi_api/` FastAPI: `main.py` (`create_app` factory), `routers/` (thin), `schemas/` (Pydantic), `dependencies/` (service DI), `exception_handlers.py`, `config/settings.py`.
 - `src/mi_sdk/` SDK: `services/` (domain logic), `factory.py` (`ServiceFactory` builds services + adapters), `interfaces/adapters.py` (Protocols each adapter satisfies), `domain/`, `config/`.
 - `src/mi_sdk/providers/fmp/` adapters `fmp_<domain>.py` (company, earnings, analyst, technical; legacy `fmp_adapter.py`) + manual runners `fmp_<domain>_run.py`. All build clients with `fmp_async_client` (`metered_client.py`) so calls reach the FMP rate log.
-- Domains: calculation = maths for decisions/risk (stop-loss, risk-reward); technical = price-history and comparative performance (relative strength). See `docs/mi_api/api-highlevel-documentation.md`.
+- Domains: calculation = maths for decisions/risk (stop-loss, risk-reward); technical = price-history and comparative performance (relative strength, volume analysis, RSI). See `docs/mi_api/fastapi-endpoint-documentation/api-highlevel-documentation.md`.
 - `tests/` → `test_fmp_*.py` (adapter, httpx mocked), `sdk/`, `api/`, `cli/`.
 - `.github/prompt_templates/` + `.github/prompts/` are the user's prompt library; when asked to "run" a prompt file, follow it as a spec.
 

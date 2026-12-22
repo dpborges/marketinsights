@@ -127,6 +127,10 @@ POLICIES: dict[str, ExpiryPolicy] = {
     "SectorSummaryService": MiddayThenEndOfDayPolicy(),
     # Raw dividend-adjusted closes per symbol; refreshed once a day.
     "TechnicalService.get_relative_strength": EndOfDayPolicy(),
+    # Raw daily close + volume rows per symbol; refreshed once a day.
+    "TechnicalService.get_volume_analysis": EndOfDayPolicy(),
+    # Adjusted closes of completed sessions per symbol; RSI computed per request.
+    "TechnicalService.get_rsi": EndOfDayPolicy(),
     "EarningsService.get_quarterly_earnings_growth": EndOfDayPolicy(),
     "EarningsService.get_yoy_growth_score": EndOfDayPolicy(),
     # One hour, regardless of the calendar, so actuals appear soon after a release.

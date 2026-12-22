@@ -249,7 +249,8 @@ def test_openapi_documents_sort_options(application: FastAPI) -> None:
         item["name"]: item["schema"]
         for item in application.openapi()["paths"]["/api/v1/sector/summary"]["get"]["parameters"]
     }
-    assert set(parameters) == {"periods", "symbols", "sort_by", "sort_direction"}
+    assert set(parameters) == {"periods", "symbols", "sort_by", "sort_direction", "view"}
+    assert parameters["view"]["default"] == "standard"
     assert parameters["sort_by"]["enum"] == ["performance", "relative_strength"]
     assert parameters["sort_by"]["default"] == "relative_strength"
     assert parameters["sort_direction"]["enum"] == ["asc", "desc"]
@@ -342,3 +343,88 @@ async def test_summary_awaits_real_sdk_and_async_provider(
     assert sector["performance"]["returnPct"] == 10.0
     assert sector["relativeStrength"]["excessReturnPct"] == 8.0
     assert all(instance.is_closed for instance in clients)
+
+
+# ---------- view=standard|llm ----------
+MULTI_PAYLOAD: dict[str, Any] = {
+    "provider": "FMP",
+    "status": "success",
+    "asOfDate": "2026-12-21",
+    "benchmark": {
+        "symbol": "SPY",
+        "periods": [
+            {
+                "periodCode": code,
+                "requestedTradingDays": days,
+                "currentDate": "2026-12-21",
+                "lookbackDate": "2026-11-19",
+                "performance": {"absoluteChange": 10.0, "returnPct": ret},
+            }
+            for code, days, ret in (("2W", 10, 1.5), ("1M", 21, 2.5))
+        ],
+    },
+    "requestedSectorCount": 2,
+    "successfulSectorCount": 2,
+    "failedSectorCount": 0,
+    "sectors": [
+        {
+            "symbol": symbol,
+            "sectorCode": code,
+            "sectorName": name,
+            "periods": [
+                {
+                    "periodCode": period,
+                    "performance": {"absoluteChange": 1.0, "returnPct": excess + base},
+                    "relativeStrength": {
+                        "excessReturnPct": excess,
+                        "outperformedBenchmark": excess > 0,
+                    },
+                    "ranking": {"returnRank": rank, "relativeStrengthRank": rank},
+                }
+                for period, base, excess, rank in rows
+            ],
+        }
+        for symbol, code, name, rows in (
+            ("XLK", "TECHNOLOGY", "Technology", (("2W", 1.5, 5.5, 1), ("1M", 2.5, -1.5, 2))),
+            ("XLB", "MATERIALS", "Materials", (("2W", 1.5, -6.5, 2), ("1M", 2.5, 1.5, 1))),
+        )
+    ],
+    "errors": [],
+}
+
+
+@pytest.fixture
+def payload_client(application: FastAPI) -> FastAPI:
+    stub = AsyncMock()
+    stub.build_sector_summary.return_value = MULTI_PAYLOAD
+    application.dependency_overrides[get_sector_summary_service] = lambda: stub
+    return application
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", "&view=standard"])
+async def test_summary_standard_view_is_unchanged(
+    client: httpx.AsyncClient, payload_client: FastAPI, query: str
+) -> None:
+    response = await client.get(f"/api/v1/sector/summary?periods=2W,1M{query}")
+    assert response.status_code == 200
+    assert response.json() == MULTI_PAYLOAD
+
+
+@pytest.mark.asyncio
+async def test_summary_llm_view(client: httpx.AsyncClient, payload_client: FastAPI) -> None:
+    response = await client.get("/api/v1/sector/summary?periods=2W,1M&sort_by=PERFORMANCE&view=llm")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["view"] == "llm" and body["sectorCount"] == 2
+    assert body["sortedBy"] == "return, 2W, desc"
+    assert body["benchmark"]["returnPctByPeriod"] == {"2W": 1.5, "1M": 2.5}
+    assert body["highlights"]["leader"] == {"symbol": "XLK", "excessReturnPct": 5.5}
+    assert body["sectors"][0]["periods"][0]["relativeStrengthRank"] == "1 of 2"
+    assert "provider" not in body and "relativeStrengthRank" in str(body["definitions"])
+
+
+@pytest.mark.asyncio
+async def test_summary_rejects_unknown_view(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/sector/summary?view=xml")
+    assert response.status_code == 422

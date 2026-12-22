@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Optional
 
 import typer
@@ -13,7 +14,9 @@ from rich.table import Table
 from ..config.settings import SDKSettings
 from ..domain.exceptions import SdkError
 from ..domain.models.sector_performance import SectorPerformanceRequest
+from ..domain.response_view import ResponseView
 from ..factory import ServiceFactory
+from ..views.sector_summary import to_llm as summary_to_llm
 
 app = typer.Typer(help="Market Insights CLI")
 sector_app = typer.Typer(help="Sector-related commands")
@@ -23,9 +26,7 @@ console = Console()
 
 def _run_sector_performance(symbols: Optional[str]) -> None:
     """Render sector performance for the provided symbol list."""
-    syms = (
-        [s.strip().upper() for s in symbols.split(",")] if symbols else DEFAULT_SYMBOLS
-    )
+    syms = [s.strip().upper() for s in symbols.split(",")] if symbols else DEFAULT_SYMBOLS
 
     settings = SDKSettings()
 
@@ -74,6 +75,7 @@ def main(
         return
     _run_sector_performance(symbols=symbols)
 
+
 # Default SPDR sector ETF tickers
 DEFAULT_SYMBOLS = [
     "XLK",
@@ -94,7 +96,7 @@ DEFAULT_SYMBOLS = [
 def sector_performance(
     symbols: Optional[str] = typer.Option(
         None, "--symbols", "-s", help="Comma-separated list of ETF symbols"
-    )
+    ),
 ) -> None:
     """Show sector performance for SPDR ETF tickers."""
     _run_sector_performance(symbols=symbols)
@@ -114,6 +116,11 @@ def sector_summary(
         "-s",
         help="Comma-separated list of ETF symbols",
     ),
+    view: ResponseView = typer.Option(  # noqa: B008 (Typer option with an enum type)
+        ResponseView.STANDARD,
+        "--view",
+        help="standard: summary table; llm: analysis-first JSON for prompts",
+    ),
 ) -> None:
     """Show sector summaries using the SDK summary service."""
 
@@ -132,6 +139,10 @@ def sector_summary(
             )
         )
 
+        if view is ResponseView.LLM:
+            typer.echo(json.dumps(summary_to_llm(response), indent=2, ensure_ascii=False))
+            return
+
         console.print(
             Panel.fit(
                 f"[bold]Provider:[/bold] {response.get('provider', 'FMP')}\n"
@@ -148,8 +159,7 @@ def sector_summary(
                 for period in benchmark_periods
             )
             console.print(
-                f"[bold]Benchmark[/bold]: {benchmark.get('symbol', 'SPY')} | "
-                f"{benchmark_returns}"
+                f"[bold]Benchmark[/bold]: {benchmark.get('symbol', 'SPY')} | {benchmark_returns}"
             )
         else:
             benchmark_return = benchmark.get("returnPct", 0.0)
@@ -185,9 +195,9 @@ def sector_summary(
                         period_rows.append((sector, period))
 
                 period_rows.sort(
-                    key=lambda row: row[1]
-                    .get("ranking", {})
-                    .get("relativeStrengthRank", float("inf"))
+                    key=lambda row: (
+                        row[1].get("ranking", {}).get("relativeStrengthRank", float("inf"))
+                    )
                 )
 
                 for sector, period in period_rows:

@@ -189,9 +189,68 @@ async def test_leadership_unexpected_failure_is_sanitized(
 def test_leadership_openapi(application: FastAPI) -> None:
     operation = application.openapi()["paths"]["/api/v1/sector/leadership"]["get"]
     parameters = {p["name"]: p["schema"] for p in operation["parameters"]}
-    assert set(parameters) == {"periods", "top_n"}
+    assert set(parameters) == {"periods", "top_n", "view"}
     assert parameters["top_n"]["default"] == "5"
     assert parameters["top_n"]["enum"] == ["3", "5"]
-    assert operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith(
-        "SectorLeadershipResponse"
-    )
+    assert parameters["view"]["default"] == "standard"
+    schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    refs = {item["$ref"].rsplit("/", 1)[-1] for item in schema["anyOf"]}
+    assert refs == {"SectorLeadershipResponse", "SectorLeadershipLlmResponse"}
+
+
+# ---------- view=standard|llm ----------
+STANDARD_LEADER_KEYS = {
+    "symbol",
+    "sector",
+    "relativeStrengthRank",
+    "returnRank",
+    "outperformedBenchmark",
+    "interpretation",
+}
+
+
+@pytest.mark.parametrize("query", ["", "?view=standard"])
+async def test_leadership_standard_view_is_unchanged(client: httpx.AsyncClient, query: str) -> None:
+    response = await client.get(f"/api/v1/sector/leadership{query}")
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {
+        "benchmark",
+        "asOfDate",
+        "requestedSectorCount",
+        "successfulSectorCount",
+        "failedSectorCount",
+        "sectors",
+        "errors",
+    }
+    assert all(set(sector) == STANDARD_LEADER_KEYS for sector in body["sectors"])
+    assert set(body["sectors"][0]["interpretation"]) == {"status", "supportsEntry", "reason"}
+
+
+async def test_leadership_llm_view(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/sector/leadership?top_n=3&view=llm")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["view"] == "llm" and body["topN"] == 3 and body["rankedSectorCount"] == 11
+    assert len(body["leaders"]) == 3
+    first = body["leaders"][0]
+    assert first["rank"] == 1 and first["ranks"]["1M"] == "1 of 11"
+    assert set(first["excessReturnPct"]) == {"2W", "1M", "3M"}
+    assert "top-3 cutoff" in first["interpretation"]
+    assert body["entryCandidates"] == [
+        leader["symbol"] for leader in body["leaders"] if leader["supportsEntry"]
+    ]
+    assert "statuses" in body["definitions"]
+
+
+async def test_leadership_llm_view_keeps_fatal_error_shape(
+    client: httpx.AsyncClient, adapter: Mock
+) -> None:
+    adapter.get_historical_prices.side_effect = ProviderUnavailableError("down")
+    response = await client.get("/api/v1/sector/leadership?view=llm")
+    assert response.status_code == 503
+    assert response.json()["sectors"] == []
+
+
+async def test_leadership_rejects_unknown_view(client: httpx.AsyncClient) -> None:
+    assert (await client.get("/api/v1/sector/leadership?view=xml")).status_code == 422

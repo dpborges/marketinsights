@@ -267,8 +267,8 @@ async def test_routes_in_openapi(client: httpx.AsyncClient) -> None:
         for path in ("quarterly", "yoy-growth-score", "field-groups")
     }
     assert params == {
-        "quarterly": {"symbols", "limit", "fields"},
-        "yoy-growth-score": {"symbols", "limit"},
+        "quarterly": {"symbols", "limit", "fields", "view"},
+        "yoy-growth-score": {"symbols", "limit", "view"},
         "field-groups": set(),
     }
     defaults = {
@@ -365,6 +365,7 @@ async def test_actual_vs_estimates_openapi_params(client: httpx.AsyncClient) -> 
     assert {p["name"]: p["schema"].get("default") for p in params} == {
         "symbols": None,
         "limit": "4",
+        "view": "standard",
     }
 
 
@@ -429,4 +430,44 @@ async def test_surprise_summary_openapi_params(client: httpx.AsyncClient) -> Non
     assert {p["name"]: p["schema"].get("default") for p in params} == {
         "symbols": None,
         "limit": "12",
+        "view": "standard",
     }
+
+
+VIEW_ROUTES = [
+    ("/api/v1/earnings/quarterly", {"symbols": "NVDA"}, "earnings"),
+    ("/api/v1/earnings/yoy-growth-score", {"symbols": "NVDA"}, "earningsGrowth"),
+    ("/api/v1/earnings/actual-vs-estimates", {"symbols": "NVDA"}, "actualVsEstimates"),
+    ("/api/v1/earnings/surprise-summary", {"symbols": "NVDA"}, "surpriseSummary"),
+]
+
+
+# ---------- view=standard|llm (shared ResponseView) ----------
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_standard_unchanged_and_llm(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    default = await client.get(path, params=params)
+    standard = await client.get(path, params={**params, "view": "standard"})
+    assert default.status_code == standard.status_code == 200
+    assert default.json() == standard.json()
+    assert default.json().get("view") in (None, "standard")  # volume-analysis labels it
+
+    llm = await client.get(path, params={**params, "view": "llm"})
+    assert llm.status_code == 200
+    body = llm.json()
+    assert body["view"] == "llm" and isinstance(body["definitions"], dict)
+    assert body[records_key], body
+    assert all("interpretation" in record or "horizons" in record for record in body[records_key])
+    assert "summary" not in body
+
+    assert (await client.get(path, params={**params, "view": "xml"})).status_code == 422
+
+
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_listed_in_openapi(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    operation = (await client.get("/openapi.json")).json()["paths"][path]["get"]
+    view = next(p for p in operation["parameters"] if p["name"] == "view")
+    assert view["schema"]["default"] == "standard"

@@ -129,3 +129,32 @@ async def test_sector_leadership_top_five() -> None:
     assert result["failedSectorCount"] == 1
     assert result["errors"][0] == partial["errors"][0]
     assert len(partial["errors"]) == 1
+
+
+async def test_sector_leadership_evidence_for_views() -> None:
+    source = AsyncMock()
+    source.build_sector_summary.return_value = summary_fixture()
+    result = await SectorLeadershipService(source).build_sector_leadership(top_n=3)
+    assert result["topN"] == 3 and result["rankedSectorCount"] == 11
+    xlc = result["sectors"][1]
+    assert xlc["symbol"] == "XLC"
+    assert xlc["evidence"] == {
+        "2W": {
+            "relativeStrengthRank": 2,
+            "rankedCount": 11,
+            "excessReturnPct": 10,
+            "returnPct": None,
+        },
+        "1M": {
+            "relativeStrengthRank": 2,
+            "rankedCount": 11,
+            "excessReturnPct": 11,
+            "returnPct": None,
+        },
+        "3M": {
+            "relativeStrengthRank": 8,
+            "rankedCount": 11,
+            "excessReturnPct": 4,
+            "returnPct": None,
+        },
+    }

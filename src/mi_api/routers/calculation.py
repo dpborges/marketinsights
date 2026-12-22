@@ -20,10 +20,18 @@ from mi_api.dependencies.calculation import (
     get_calculation_service,
     get_calculation_symbols,
 )
-from mi_api.schemas.calculation import RiskRewardResponse, StopLossResponse
+from mi_api.dependencies.views import get_response_view
+from mi_api.schemas.calculation import (
+    RiskRewardLlmResponse,
+    RiskRewardResponse,
+    StopLossLlmResponse,
+    StopLossResponse,
+)
 from mi_api.schemas.company import CompanyOperationErrorResponse
 from mi_api.schemas.errors import ErrorEnvelope
+from mi_sdk.domain.response_view import ResponseView
 from mi_sdk.services.calculation_service import CalculationService
+from mi_sdk.views import calculation as calculation_view
 
 router = APIRouter(
     prefix="/calculation",
@@ -39,23 +47,41 @@ router = APIRouter(
 )
 
 
-@router.get("/stop-loss", response_model=StopLossResponse, summary="Calculate stop-loss prices")
+@router.get(
+    "/stop-loss",
+    response_model=StopLossResponse | StopLossLlmResponse,
+    summary="Calculate stop-loss prices",
+)
 async def stop_loss(
     symbols: Annotated[list[str], Depends(get_calculation_symbols)],
     horizons: Annotated[list[str], Depends(get_calculation_horizons)],
     service: Annotated[CalculationService, Depends(get_calculation_service)],
-) -> StopLossResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> StopLossResponse | StopLossLlmResponse:
     """Return stop-loss calculations for each requested symbol and investment horizon."""
-    return StopLossResponse.model_validate(await service.get_stop_loss(symbols, horizons))
+    standard = StopLossResponse.model_validate(await service.get_stop_loss(symbols, horizons))
+    if view is ResponseView.LLM:
+        return StopLossLlmResponse.model_validate(
+            calculation_view.to_llm_stop_loss(standard.model_dump(mode="json", by_alias=True))
+        )
+    return standard
 
 
 @router.get(
-    "/risk-reward", response_model=RiskRewardResponse, summary="Calculate risk-reward ratios"
+    "/risk-reward",
+    response_model=RiskRewardResponse | RiskRewardLlmResponse,
+    summary="Calculate risk-reward ratios",
 )
 async def risk_reward(
     symbols: Annotated[list[str], Depends(get_calculation_symbols)],
     horizons: Annotated[list[str], Depends(get_calculation_horizons)],
     service: Annotated[CalculationService, Depends(get_calculation_service)],
-) -> RiskRewardResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> RiskRewardResponse | RiskRewardLlmResponse:
     """Return risk-reward and risk level for each requested symbol and investment horizon."""
-    return RiskRewardResponse.model_validate(await service.get_risk_reward(symbols, horizons))
+    standard = RiskRewardResponse.model_validate(await service.get_risk_reward(symbols, horizons))
+    if view is ResponseView.LLM:
+        return RiskRewardLlmResponse.model_validate(
+            calculation_view.to_llm_risk_reward(standard.model_dump(mode="json", by_alias=True))
+        )
+    return standard

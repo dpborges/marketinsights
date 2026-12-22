@@ -3,6 +3,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 
 class Performance(BaseModel):
@@ -163,3 +164,90 @@ class SectorLeadershipResponse(BaseModel):
     errors: list[dict[str, object]]
 
     model_config = ConfigDict(populate_by_name=True)
+
+
+# ---------- view=llm ----------
+class SectorLlmModel(BaseModel):
+    """camelCase on the wire, snake_case in Python (project naming rule)."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, serialize_by_alias=True
+    )
+
+
+class LlmError(SectorLlmModel):
+    symbol: str | None
+    message: str | None
+
+
+class SectorLlmPeriod(SectorLlmModel):
+    period: str
+    return_pct: float | None
+    excess_return_pct: float | None
+    relative_strength_rank: str | None
+    outperformed: bool | None
+
+
+class SectorLlmRecord(SectorLlmModel):
+    symbol: str
+    sector: str | None
+    outperformed_in: str
+    interpretation: str
+    periods: list[SectorLlmPeriod]
+
+
+class SectorLlmBenchmark(SectorLlmModel):
+    symbol: str
+    return_pct_by_period: dict[str, float | None]
+
+
+class SectorLlmExtreme(SectorLlmModel):
+    symbol: str
+    excess_return_pct: float
+
+
+class SectorLlmHighlights(SectorLlmModel):
+    period: str
+    leader: SectorLlmExtreme
+    laggard: SectorLlmExtreme
+    beat_benchmark: str
+
+
+class SectorSummaryLlmResponse(SectorLlmModel):
+    """view=llm: sectors vs SPY, conclusions first with returns and ranks as evidence."""
+
+    view: Literal["llm"]
+    as_of_date: str | None
+    benchmark: SectorLlmBenchmark
+    sorted_by: str | None
+    sector_count: int
+    highlights: SectorLlmHighlights | None
+    definitions: dict[str, str]
+    sectors: list[SectorLlmRecord]
+    errors: list[LlmError]
+
+
+class SectorLeaderLlm(SectorLlmModel):
+    rank: int
+    symbol: str
+    sector: str | None
+    status: str
+    supports_entry: bool | None
+    interpretation: str
+    ranks: dict[str, str | None]
+    excess_return_pct: dict[str, float | None]
+    outperformed_benchmark: bool | None
+
+
+class SectorLeadershipLlmResponse(SectorLlmModel):
+    """view=llm: leaders with the entry decision first and per-period evidence."""
+
+    view: Literal["llm"]
+    as_of_date: str | None
+    benchmark: str | None
+    top_n: int | None
+    ranked_sector_count: int | None
+    entry_candidates: list[str]
+    definitions: dict[str, str | dict[str, str]]
+    leaders: list[SectorLeaderLlm]
+    errors: list[LlmError]

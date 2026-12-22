@@ -251,7 +251,7 @@ async def test_openapi(client: httpx.AsyncClient) -> None:
         operation = schema["paths"][f"/api/v1/calculation/{endpoint}"]["get"]
         assert operation["tags"] == ["calculation"]
         assert {"200", "400", "503", "504"} <= set(operation["responses"])
-        assert {p["name"] for p in operation["parameters"]} == {"symbols", "horizons"}
+        assert {p["name"] for p in operation["parameters"]} == {"symbols", "horizons", "view"}
     assert (await client.get("/docs")).status_code == 200
 
 
@@ -313,3 +313,40 @@ async def test_risk_reward_invalid_response(client: httpx.AsyncClient, service: 
     service.get_risk_reward.side_effect = None
     service.get_risk_reward.return_value = payload
     assert (await client.get("/api/v1/calculation/risk-reward?symbols=AAPL")).status_code == 500
+
+
+VIEW_ROUTES = [
+    ("/api/v1/calculation/stop-loss", {"symbols": "AAPL"}, "companies"),
+    ("/api/v1/calculation/risk-reward", {"symbols": "AAPL"}, "companies"),
+]
+
+
+# ---------- view=standard|llm (shared ResponseView) ----------
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_standard_unchanged_and_llm(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    default = await client.get(path, params=params)
+    standard = await client.get(path, params={**params, "view": "standard"})
+    assert default.status_code == standard.status_code == 200
+    assert default.json() == standard.json()
+    assert default.json().get("view") in (None, "standard")  # volume-analysis labels it
+
+    llm = await client.get(path, params={**params, "view": "llm"})
+    assert llm.status_code == 200
+    body = llm.json()
+    assert body["view"] == "llm" and isinstance(body["definitions"], dict)
+    assert body[records_key], body
+    assert all("interpretation" in record or "horizons" in record for record in body[records_key])
+    assert "summary" not in body
+
+    assert (await client.get(path, params={**params, "view": "xml"})).status_code == 422
+
+
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_listed_in_openapi(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    operation = (await client.get("/openapi.json")).json()["paths"][path]["get"]
+    view = next(p for p in operation["parameters"] if p["name"] == "view")
+    assert view["schema"]["default"] == "standard"

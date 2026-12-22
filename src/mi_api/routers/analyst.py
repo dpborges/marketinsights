@@ -11,9 +11,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from mi_api.dependencies.analyst import get_analyst_service, get_analyst_symbols
-from mi_api.schemas.analyst import AnalystConsensusResponse, AnalystTargetsResponse
+from mi_api.dependencies.views import get_response_view
+from mi_api.schemas.analyst import (
+    AnalystConsensusLlmResponse,
+    AnalystConsensusResponse,
+    AnalystTargetsLlmResponse,
+    AnalystTargetsResponse,
+)
 from mi_api.schemas.errors import ErrorEnvelope
+from mi_sdk.domain.response_view import ResponseView
 from mi_sdk.services.analyst_service import AnalystService
+from mi_sdk.views import analyst as analyst_view
 
 router = APIRouter(
     prefix="/analyst",
@@ -25,19 +33,39 @@ router = APIRouter(
 )
 
 
-@router.get("/consensus", response_model=AnalystConsensusResponse, summary="Get analyst consensus")
+@router.get(
+    "/consensus",
+    response_model=AnalystConsensusResponse | AnalystConsensusLlmResponse,
+    summary="Get analyst consensus",
+)
 async def analyst_consensus(
     symbols: Annotated[list[str], Depends(get_analyst_symbols)],
     service: Annotated[AnalystService, Depends(get_analyst_service)],
-) -> AnalystConsensusResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> AnalystConsensusResponse | AnalystConsensusLlmResponse:
     """Return analyst counts and overall recommendations, retaining per-symbol errors."""
-    return AnalystConsensusResponse.model_validate(await service.get_consensus(symbols))
+    standard = AnalystConsensusResponse.model_validate(await service.get_consensus(symbols))
+    if view is ResponseView.LLM:
+        return AnalystConsensusLlmResponse.model_validate(
+            analyst_view.to_llm_consensus(standard.model_dump(mode="json", by_alias=True))
+        )
+    return standard
 
 
-@router.get("/targets", response_model=AnalystTargetsResponse, summary="Get analyst price targets")
+@router.get(
+    "/targets",
+    response_model=AnalystTargetsResponse | AnalystTargetsLlmResponse,
+    summary="Get analyst price targets",
+)
 async def analyst_targets(
     symbols: Annotated[list[str], Depends(get_analyst_symbols)],
     service: Annotated[AnalystService, Depends(get_analyst_service)],
-) -> AnalystTargetsResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> AnalystTargetsResponse | AnalystTargetsLlmResponse:
     """Return high, low, median, and consensus targets, retaining per-symbol errors."""
-    return AnalystTargetsResponse.model_validate(await service.get_targets(symbols))
+    standard = AnalystTargetsResponse.model_validate(await service.get_targets(symbols))
+    if view is ResponseView.LLM:
+        return AnalystTargetsLlmResponse.model_validate(
+            analyst_view.to_llm_targets(standard.model_dump(mode="json", by_alias=True))
+        )
+    return standard

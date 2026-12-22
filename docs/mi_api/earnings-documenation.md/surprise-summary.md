@@ -2,6 +2,7 @@ Each field in your JSON output represents either **request/window metadata**, **
 
 ### How it's built:
 - A new SDK method, get_surprise_summary, calls get_actual_vs_estimates for each symbol and computes the metrics from its quarters. The calculations are in earnings_estimates.py.
+- `view=llm` returns an analysis-first record per symbol (a one-line interpretation of the streaks and surprises, numbers as plain JSON numbers, definitions once); `view=standard` (default) is the response described here. See `../fastapi-endpoint-documentation/api-highlevel-documentation.md`, Response views.
 - A beat means actual is strictly above the estimate. An in-line quarter or a missing value ends the streak.
 - A zero estimate gives no surprise % and is left out of the averages, but the quarter can still count as a beat.
 - A symbol with no reported quarters shows up in errors[] with SYMBOL_NOT_FOUND, and the other symbols still return.

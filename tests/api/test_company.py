@@ -269,3 +269,41 @@ async def test_price_quote_invalid_response(client: httpx.AsyncClient, service: 
         "summary": {"requested": 1, "successful": 1, "failed": 0},
     }
     assert (await client.get("/api/v1/company/price-quote?symbols=AAPL")).status_code == 500
+
+
+VIEW_ROUTES = [
+    ("/api/v1/company/profile", {"symbols": "AAPL"}, "companies"),
+    ("/api/v1/company/summary", {"symbols": "AAPL,MSFT"}, "companies"),
+    ("/api/v1/company/price-quote", {"symbols": "AAPL"}, "quotes"),
+]
+
+
+# ---------- view=standard|llm (shared ResponseView) ----------
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_standard_unchanged_and_llm(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    default = await client.get(path, params=params)
+    standard = await client.get(path, params={**params, "view": "standard"})
+    assert default.status_code == standard.status_code == 200
+    assert default.json() == standard.json()
+    assert default.json().get("view") in (None, "standard")  # volume-analysis labels it
+
+    llm = await client.get(path, params={**params, "view": "llm"})
+    assert llm.status_code == 200
+    body = llm.json()
+    assert body["view"] == "llm" and isinstance(body["definitions"], dict)
+    assert body[records_key], body
+    assert all("interpretation" in record or "horizons" in record for record in body[records_key])
+    assert "summary" not in body
+
+    assert (await client.get(path, params={**params, "view": "xml"})).status_code == 422
+
+
+@pytest.mark.parametrize(("path", "params", "records_key"), VIEW_ROUTES)
+async def test_view_listed_in_openapi(
+    client: httpx.AsyncClient, path: str, params: dict[str, str], records_key: str
+) -> None:
+    operation = (await client.get("/openapi.json")).json()["paths"][path]["get"]
+    view = next(p for p in operation["parameters"] if p["name"] == "view")
+    assert view["schema"]["default"] == "standard"

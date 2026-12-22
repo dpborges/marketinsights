@@ -8,6 +8,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from mi_api.schemas.views import LlmEnvelope, LlmModel
+
 Count = Annotated[int, Field(ge=0, strict=True)]
 Price = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
@@ -50,3 +52,33 @@ class AnalystConsensusResponse(AnalystModel):
 class AnalystTargetsResponse(AnalystModel):
     price_targets: list[AnalystPriceTarget]
     errors: list[AnalystError]
+
+
+# ---------- view=llm ----------
+class AnalystConsensusLlm(LlmModel):
+    symbol: str
+    recommendation: str | None
+    bullish_pct: float | None
+    interpretation: str
+    analyst_count: int
+    hold_pct: float | None
+    bearish_pct: float | None
+    ratings: dict[str, int]
+
+
+class AnalystConsensusLlmResponse(LlmEnvelope):
+    consensus: list[AnalystConsensusLlm]
+
+
+class AnalystTargetLlm(LlmModel):
+    symbol: str
+    median_target: float | None
+    interpretation: str
+    consensus_target: float | None
+    high_target: float | None
+    low_target: float | None
+    dispersion_pct: float | None
+
+
+class AnalystTargetsLlmResponse(LlmEnvelope):
+    price_targets: list[AnalystTargetLlm]

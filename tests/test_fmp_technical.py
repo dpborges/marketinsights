@@ -47,6 +47,26 @@ async def test_adjusted_prices_raw_response(http_get: AsyncMock, payload: object
     )
 
 
+async def test_daily_prices_raw_response(http_get: AsyncMock) -> None:
+    rows = [{"symbol": "NVDA", "date": "2026-12-18", "close": 180.5, "volume": 151234567}]
+    http_get.return_value = response(json=rows)
+    adapter = FMPTechnicalAdapter(api_key="secret")
+    assert await adapter.get_daily_prices("nvda", "2026-06-01", "2026-12-18") == rows
+    http_get.assert_awaited_once_with(
+        "https://financialmodelingprep.com/stable/historical-price-eod/full",
+        params={"symbol": "NVDA", "from": "2026-06-01", "to": "2026-12-18", "apikey": "secret"},
+    )
+
+
+async def test_daily_prices_validates_dates(http_get: AsyncMock) -> None:
+    with pytest.raises(ProviderError) as caught:
+        await FMPTechnicalAdapter(api_key="secret").get_daily_prices(
+            "NVDA", "2026-12-18", "2026-06-01"
+        )
+    assert caught.value.error_code == "BAD_REQUEST"
+    http_get.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "status,code",
     [
@@ -132,6 +152,17 @@ def test_runner(
     assert fmp_technical_run.main(args) == 0
     get_prices.assert_awaited_once_with("NVDA", "2026-12-01", "2026-12-18")
     assert '"adjClose": 180.5' in capsys.readouterr().out
+
+
+def test_runner_daily_prices(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    get_daily = AsyncMock(return_value=[{"date": "2026-12-18", "volume": 5}])
+    monkeypatch.setattr(FMPTechnicalAdapter, "get_daily_prices", get_daily)
+    monkeypatch.setenv("MARKET_FMP_API_KEY", "test-key")
+    assert fmp_technical_run.main(["get_daily_prices", "NVDA", "2026-06-01", "2026-12-18"]) == 0
+    get_daily.assert_awaited_once_with("NVDA", "2026-06-01", "2026-12-18")
+    assert '"volume": 5' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("args", [["unknown"], ["get_adjusted_prices", "NVDA"]])

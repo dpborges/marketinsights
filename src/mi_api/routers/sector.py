@@ -10,10 +10,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from mi_api.dependencies import get_sector_leadership_service, get_sector_summary_service
+from mi_api.dependencies.views import get_response_view
 from mi_api.errors import InvalidQueryParameterError, SectorLeadershipSdkError
 from mi_api.schemas.errors import ErrorEnvelope
-from mi_api.schemas.sector import SectorLeadershipResponse, SectorSummaryResponse
+from mi_api.schemas.sector import (
+    SectorLeadershipLlmResponse,
+    SectorLeadershipResponse,
+    SectorSummaryLlmResponse,
+    SectorSummaryResponse,
+)
 from mi_sdk.domain.exceptions import SdkError
+from mi_sdk.domain.response_view import ResponseView
 from mi_sdk.services.sector_leadership_service import LEADERSHIP_PERIODS, SectorLeadershipService
 from mi_sdk.services.sector_summary_service import (
     DEFAULT_SECTOR_SYMBOLS,
@@ -22,6 +29,8 @@ from mi_sdk.services.sector_summary_service import (
     SUPPORTED_SORT_FIELDS,
     SectorSummaryService,
 )
+from mi_sdk.views import sector_leadership as leadership_view
+from mi_sdk.views import sector_summary as summary_view
 
 router = APIRouter(prefix="/sector", tags=["sector"])
 
@@ -70,7 +79,7 @@ def _parse_csv_parameter(
 
 @router.get(
     "/summary",
-    response_model=SectorSummaryResponse,
+    response_model=SectorSummaryResponse | SectorSummaryLlmResponse,
     response_model_by_alias=True,
     response_model_exclude_none=True,
     summary="Get a sector performance summary",
@@ -79,7 +88,9 @@ def _parse_csv_parameter(
         "case-insensitive, comma-separated lists. The 1D period means one trading "
         "session. When omitted, periods defaults to 2W and symbols defaults to all "
         "supported sector ETFs. Sorting defaults to relative strength descending. "
-        "For multiple periods, sectors are sorted using the first requested period."
+        "For multiple periods, sectors are sorted using the first requested period. "
+        "view=llm returns an analysis-first view: per sector, how consistently it beat "
+        "SPY with excess returns and 'n of N' ranks, plus highlights and definitions."
     ),
 )
 async def sector_summary(
@@ -121,7 +132,8 @@ async def sector_summary(
             json_schema_extra={"enum": list(SUPPORTED_SORT_DIRECTIONS)},
         ),
     ] = "desc",
-) -> SectorSummaryResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> SectorSummaryResponse | SectorSummaryLlmResponse:
     """Validate filters and delegate sector-summary construction to the SDK."""
 
     period_codes = _parse_csv_parameter(
@@ -134,31 +146,41 @@ async def sector_summary(
         parameter="symbols",
         allowed_values=SUPPORTED_SYMBOLS,
     )
+    normalized_sort_by = _parse_sort_parameter(
+        sort_by, parameter="sort_by", allowed_values=SUPPORTED_SORT_FIELDS
+    )
+    normalized_direction = _parse_sort_parameter(
+        sort_direction,
+        parameter="sort_direction",
+        allowed_values=SUPPORTED_SORT_DIRECTIONS,
+    )
     result = await service.build_sector_summary(
         symbols=sector_symbols,
         period_codes=period_codes,
-        sort_by=_parse_sort_parameter(
-            sort_by, parameter="sort_by", allowed_values=SUPPORTED_SORT_FIELDS
-        ),
-        sort_direction=_parse_sort_parameter(
-            sort_direction,
-            parameter="sort_direction",
-            allowed_values=SUPPORTED_SORT_DIRECTIONS,
-        ),
+        sort_by=normalized_sort_by,
+        sort_direction=normalized_direction,
     )
+    if view is ResponseView.LLM:
+        return SectorSummaryLlmResponse.model_validate(
+            summary_view.to_llm(
+                result, sort_by=normalized_sort_by, sort_direction=normalized_direction
+            )
+        )
     return SectorSummaryResponse.model_validate(result)
 
 
 @router.get(
     "/leadership",
-    response_model=SectorLeadershipResponse,
+    response_model=SectorLeadershipResponse | SectorLeadershipLlmResponse,
     response_model_by_alias=True,
     summary="Get sector leadership",
     description=(
         "Return the top 3 or 5 sectors ranked by 1M relative strength against SPY. "
         "Leadership requires exactly 2W, 1M, and 3M; omitted periods use these defaults. "
         "Partial SDK errors remain in errors. Fatal SDK errors use the same response "
-        "shape with an empty sectors list and a non-success HTTP status."
+        "shape with an empty sectors list and a non-success HTTP status. view=llm "
+        "returns an analysis-first view: status and entry decision per leader, with "
+        "2W/1M/3M ranks and excess returns, entry candidates and definitions."
     ),
     responses={
         **{
@@ -187,7 +209,8 @@ async def sector_leadership(
             json_schema_extra={"enum": ["3", "5"]},
         ),
     ] = "5",
-) -> SectorLeadershipResponse:
+    view: Annotated[ResponseView, Depends(get_response_view)] = ResponseView.STANDARD,
+) -> SectorLeadershipResponse | SectorLeadershipLlmResponse:
     """Validate leadership filters and delegate ranking to the SDK."""
     if top_n not in {"3", "5"}:
         raise InvalidQueryParameterError(
@@ -206,4 +229,6 @@ async def sector_leadership(
         result = await service.build_sector_leadership(periods=period_codes, top_n=int(top_n))
     except SdkError as exc:
         raise SectorLeadershipSdkError(exc) from exc
+    if view is ResponseView.LLM:
+        return SectorLeadershipLlmResponse.model_validate(leadership_view.to_llm(result))
     return SectorLeadershipResponse.model_validate(result)

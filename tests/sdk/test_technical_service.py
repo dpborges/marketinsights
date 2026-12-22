@@ -191,3 +191,166 @@ async def test_bad_input(call: Callable[[TechnicalService], Any]) -> None:
         await call(svc)
     assert caught.value.error_code == "BAD_REQUEST"
     adapter.get_adjusted_prices.assert_not_awaited()
+
+
+# ---------- volume analysis ----------
+def volume_rows(closes: list[float], volumes: list[int]) -> list[dict[str, Any]]:
+    return [
+        {"date": day.isoformat(), "close": close, "volume": volume}
+        for day, close, volume in zip(sessions(len(closes)), closes, volumes, strict=True)
+    ][::-1]
+
+
+def volume_service(data: dict[str, Any]) -> tuple[TechnicalService, AsyncMock]:
+    adapter = AsyncMock()
+
+    async def get_daily_prices(symbol: str, from_date: str, to_date: str) -> Any:
+        value = data[symbol]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    adapter.get_daily_prices.side_effect = get_daily_prices
+    return TechnicalService(adapter, clock=lambda: NOW), adapter
+
+
+async def test_volume_analysis_period_vs_preceding_baseline() -> None:
+    # 10 baseline sessions at 100 volume, flat price; then 5 sessions (1W) rising on 200.
+    closes = [10.0] * 10 + [10.2, 10.4, 10.6, 10.8, 11.0]
+    volumes = [100] * 10 + [200] * 5
+    svc, adapter = volume_service({"NVDA": volume_rows(closes, volumes)})
+    result = await svc.get_volume_analysis("nvda", periods="1w", baseline_days=10)
+
+    assert result["asOfDate"] == "2026-12-21" and result["baselineDays"] == 10
+    (period,) = result["volumeAnalysis"][0]["periods"]
+    assert period["period"] == "1W" and period["tradingDays"] == 5
+    assert period["endDate"] == "2026-12-18" and period["startDate"] == "2026-12-14"
+    assert period["baselineEndDate"] == "2026-12-11"  # no overlap with the period
+    assert period["volume"]["relativeVolume"] == 2.0
+    assert period["volume"]["classification"] == "VERY_HIGH"
+    assert period["price"]["changePct"] == 10.0
+    assert period["obv"]["trend"] == "RISING"
+    assert period["volumeSignal"] == "BULLISH_CONFIRMATION"
+    from_date = (date(2026, 12, 21) - timedelta(days=window_days(["1W"], 10))).isoformat()
+    adapter.get_daily_prices.assert_awaited_once_with("NVDA", from_date, "2026-12-21")
+
+
+async def test_volume_analysis_defaults_and_item_errors() -> None:
+    svc, _ = volume_service(
+        {
+            "NVDA": volume_rows([10.0] * 80, [100] * 80),
+            "NEW": volume_rows([10.0] * 20, [100] * 20),
+            "BAD": [],
+        }
+    )
+    result = await svc.get_volume_analysis(["NVDA", "NEW", "BAD"])
+    nvda, new = result["volumeAnalysis"]
+    assert [p["period"] for p in nvda["periods"]] == ["1W", "2W", "1M"]
+    assert result["baselineDays"] == 50
+    assert all(p["status"] == "ok" for p in nvda["periods"])
+    assert nvda["periods"][0]["volumeSignal"] == "NEUTRAL"
+    assert {p["status"] for p in new["periods"]} == {"insufficient_history"}
+    assert [(e["symbol"], e["code"]) for e in result["errors"]] == [("BAD", "SYMBOL_NOT_FOUND")]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"periods": "1D"},
+        {"periods": "1Y"},
+        {"baseline_days": 9},
+        {"baseline_days": 201},
+        {"baseline_days": True},
+    ],
+)
+async def test_volume_analysis_bad_input(kwargs: dict[str, Any]) -> None:
+    svc, adapter = volume_service({})
+    with pytest.raises(MarketDataError) as caught:
+        await svc.get_volume_analysis(["NVDA"], **kwargs)
+    assert caught.value.error_code == "BAD_REQUEST"
+    adapter.get_daily_prices.assert_not_awaited()
+
+
+# ---------- RSI ----------
+def rsi_rows(closes: list[float], end: date) -> list[dict[str, Any]]:
+    days: list[date] = []
+    day = end
+    while len(days) < len(closes):
+        if day.weekday() < 5:
+            days.append(day)
+        day -= timedelta(days=1)
+    return [
+        {"date": d.isoformat(), "adjClose": c} for d, c in zip(days[::-1], closes, strict=True)
+    ][::-1]
+
+
+def rsi_service(rows: dict[str, Any], now: datetime) -> tuple[TechnicalService, AsyncMock]:
+    adapter = AsyncMock()
+
+    async def get_adjusted_prices(symbol: str, from_date: str, to_date: str) -> Any:
+        value = rows[symbol]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    adapter.get_adjusted_prices.side_effect = get_adjusted_prices
+    return TechnicalService(adapter, clock=lambda: now), adapter
+
+
+ZIGZAG = [100 + (i % 5) + i * 0.3 for i in range(60)]
+
+
+async def test_rsi_excludes_todays_bar_before_close() -> None:
+    from mi_sdk.cache.calendar import MARKET_TZ
+
+    rows = rsi_rows([*ZIGZAG, 500.0], date(2026, 12, 16))  # 500 = today's partial bar
+    svc, adapter = rsi_service({"NVDA": rows}, datetime(2026, 12, 16, 10, 0, tzinfo=MARKET_TZ))
+    result = await svc.get_rsi("nvda")
+    record = result["rsi"][0]
+    assert result["asOfDate"] == "2026-12-15" and record["date"] == "2026-12-15"
+    assert result["periodLength"] == 14 and result["timeframe"] == "1day"
+    assert record["status"] == "ok" and record["rsi"] < 100
+    assert len(record["history"]) == 10 and record["history"][-1]["date"] == "2026-12-15"
+    assert adapter.get_adjusted_prices.await_args.args[2] == "2026-12-15"
+
+
+async def test_rsi_includes_todays_bar_after_close() -> None:
+    from mi_sdk.cache.calendar import MARKET_TZ
+
+    rows = rsi_rows([*ZIGZAG, 500.0], date(2026, 12, 16))
+    svc, _ = rsi_service({"NVDA": rows}, datetime(2026, 12, 16, 16, 15, tzinfo=MARKET_TZ))
+    record = (await svc.get_rsi(["NVDA"], period_length=9, timeframe="1D"))["rsi"][0]
+    assert record["date"] == "2026-12-16" and record["zone"] == "OVERBOUGHT"
+    assert record["overbought"] is True and record["rsiTrend"] == "RISING"
+    assert record["momentum"] == "BULLISH" and record["previousRsi"] < record["rsi"]
+
+
+async def test_rsi_statuses_and_errors() -> None:
+    from mi_sdk.cache.calendar import MARKET_TZ
+
+    end = date(2026, 12, 15)
+    svc, _ = rsi_service(
+        {
+            "NEW": rsi_rows([1.0 + i for i in range(10)], end),
+            "FLAT": rsi_rows([5.0] * 30, end),
+            "BAD": [],
+        },
+        datetime(2026, 12, 16, 9, 0, tzinfo=MARKET_TZ),
+    )
+    result = await svc.get_rsi(["NEW", "FLAT", "BAD"])
+    new, flat = result["rsi"]
+    assert new["status"] == "insufficient_history" and new["rsi"] is None
+    assert flat["status"] == "not_meaningful" and flat["zone"] is None
+    assert result["errors"][0]["symbol"] == "BAD"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"period_length": 1}, {"period_length": 51}, {"period_length": True}, {"timeframe": "1hour"}],
+)
+async def test_rsi_bad_input(kwargs: dict[str, Any]) -> None:
+    svc, adapter = rsi_service({}, NOW)
+    with pytest.raises(MarketDataError) as caught:
+        await svc.get_rsi(["NVDA"], **kwargs)
+    assert caught.value.error_code == "BAD_REQUEST"
+    adapter.get_adjusted_prices.assert_not_awaited()

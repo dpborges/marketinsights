@@ -72,3 +72,16 @@ def test_sector_summary_cli_supports_periods_and_symbols(monkeypatch):
     assert result.exit_code == 0
     assert "XLK" in result.output
     assert service.calls[0] == (["XLK", "XLE", "XLU"], ["1D", "2W"])
+
+
+def test_sector_summary_cli_llm_view(monkeypatch):
+    import json
+
+    service = StubSectorSummaryService()
+    monkeypatch.setattr(ServiceFactory, "create_sector_summary_service", lambda self: service)
+    result = CliRunner().invoke(sector_service_cli.app, ["sector", "summary", "--view", "llm"])
+    assert result.exit_code == 0, result.output
+    body = json.loads(result.output)
+    assert body["view"] == "llm"
+    assert body["benchmark"]["returnPctByPeriod"] == {"2W": 3.2}
+    assert body["sectors"][0]["interpretation"].startswith("XLK beat SPY in 1 of 1 period")
